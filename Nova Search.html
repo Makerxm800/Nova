@@ -303,7 +303,10 @@ kbd {
   border-right: 1px solid var(--line);
   background: linear-gradient(180deg, rgba(10, 11, 18, 0.4), rgba(10, 11, 18, 0.12));
   backdrop-filter: blur(18px);
-  z-index: 4;
+  /* Above .deck (6): the rail owns the stacking context that traps .rub-tip
+     (z 40), so anything under the rail's z paints over its tooltips — the
+     search field used to swallow the "Search" tip mid-word. */
+  z-index: 7;
 }
 [data-theme='light'] .rail { background: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.2)); }
 
