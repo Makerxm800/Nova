@@ -2,52 +2,61 @@ Nova Search is a private, on-device file search with real video and music player
 No account, no server, no telemetry, and no demo data — it indexes the machine it
 runs on.
 
-**Beta 3** is the same search core as Beta 2 with the interface tightened around the
-one thing the app exists to do: show you results.
+**Beta 4** is the plain-search release: one field, real results, and the two
+things a file tool always needs — a way to open things in the right player and a
+way to delete them.
 
 ## New in this build
 
-**The home screen is a start panel, not a billboard.** The old hero was tall enough
-to push the search field down the window. It is now one eyebrow line, one sentence,
-a row of quick filters, recent searches and the format strip — the field stays where
-your eyes already are, and the empty state still tells you exactly what to do next.
+**Search is plain now.** Type what you want to find; Nova matches it against file
+names and folder paths as you type. There is no Smart mode, no fuzzy mode, no
+search syntax to learn and no suggestions dropdown — the query box does exactly
+one thing, and it does it instantly over the index already warm in memory.
 
-**Locations tell the truth.** The Location column used to show only the parent
-folder, so `report.pdf` in two different `Documents` folders looked identical. It
-now shows the real directory, trimmed from the left so the deepest — most
-distinctive — segments always fit, with the full path on hover.
+**Delete files, with a context menu.** Right-click any result for the full menu:
+Open, Open containing folder, Copy path, Rename, and **Delete…**. Delete asks
+first, then sends the file to the Windows Recycle Bin or the macOS Trash — nothing
+is destroyed without confirmation, and nothing bypasses the OS recovery folder.
+`Del` on a selected row does the same two-step flow.
 
-**Rows are denser and easier to scan.** 56px rows (47px in compact), a fixed-width
-location column in mono, names at heavier weight, and an honest header: Location is
-a plain label now, instead of a button that quietly sorted by Format.
+**Two players that look like what they play.**
+- **Video** is a cinema stage: the frame owns the panel, the title strip sits on
+  top, and the transport only appears when you reach for it. Click to
+  pause, double-click for full screen, picture-in-picture on the badge.
+- **Music** is a deck: a spinning platter with the artwork, a live spectrum,
+  chunky transport with a real scrub bar and volume, and an **Up next** queue
+  you can click to jump tracks.
 
-**The aurora calmed down.** Softer, slower background glow, a lighter grid veil,
-half the film grain, and brighter body text in both themes. Same violet-and-cyan
-identity — less noise between you and the results.
+**Windows and macOS only.** Linux packaging and launch scripts are gone; the
+build, the README and the installers now target exactly those two platforms.
 
-**One line of formats.** The coverage strip holds all twelve format chips on a
-single row instead of dropping the last one onto a second line.
+## Improvements
 
-**Windows collapse cleanly.** Narrow the window and the Location and Format columns
-retire together — header and cells — leaving Name, Size and Modified aligned
-instead of leaving orphaned gaps.
+- The hero format strip doubles as a filter — click **Models**, **Archives** or
+  any format to drill into it, click again to clear.
+- Previews update the header (name, path, kind, star) so the panel always says
+  which file you are looking at.
+- The Library view opens with a clean field: searching there no longer leaves a
+  stale query behind.
+- The theme shortcut (`Ctrl/Cmd+Shift+L`) no longer loses to the focus shortcut
+  (`Ctrl/Cmd+L`); both work.
 
-## Still true from Beta 2
+## Fixes
 
-Whole-PC indexing on first launch · instant search across every extension actually
-present on your machine · previews for images, PDF, code and Markdown · reveal, open
-and copy-path through the OS · the index survives a restart · the video and music
-players, fullscreen, and honest codec failures · one field, one answer.
+- Result counts, scope badges and the index pill now refresh immediately after
+  a folder scan instead of waiting for the next query.
+- The command palette, filters popover and shortcuts sheet all close cleanly on
+  `Escape` without touching your query.
 
-## Known limits
+## Screenshots
 
-- These builds are unsigned. Windows SmartScreen will ask you to confirm; macOS
-  needs **System Settings → Privacy & Security → Open Anyway** the first time.
-- Whole-drive enumeration is new and is the part most worth reporting bugs against.
-  If a drive is missing, **Index a folder** covers the same ground.
-- Thumbnails read from disk do not survive a reload (the index does).
-- Search covers names, paths, extensions and metadata — not document contents.
-- MKV, WMV and some HEVC files need system codecs; Nova will tell you and offer to
-  open them in your player of choice.
+All 21 screenshots in `docs/screens/` were recaptured against this build. The
+Ask Nova and old single-player shots are gone with the features they showed.
 
-Nothing here is mocked. If a view is empty, nothing has been indexed yet.
+## Upgrading
+
+Beta 3 → Beta 4 keeps your index, roots, settings and history. The Smart/Fuzzy
+controls and Ask Nova disappear; everything else you had is still there.
+
+**Known beta limitations:** unsigned builds (SmartScreen / Open Anyway), and a
+whole-PC scan can take a few minutes the first time.

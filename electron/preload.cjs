@@ -17,6 +17,7 @@ contextBridge.exposeInMainWorld('nova', {
   openPath: (target) => ipcRenderer.invoke('nova:open-path', target),
   reveal: (target) => ipcRenderer.invoke('nova:reveal', target),
   copyPath: (target) => ipcRenderer.invoke('nova:copy-path', target),
+  trashPath: (target) => ipcRenderer.invoke('nova:trash', target),
   window: (action) => ipcRenderer.send('nova:win', action),
   onMenu: (callback) => {
     const handler = (_e, action) => callback(action);

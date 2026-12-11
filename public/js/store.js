@@ -90,8 +90,6 @@
         accent: 'violet',
         density: 'cozy',
         showHidden: false,
-        smart: true,
-        fuzzy: true,
         layout: 'list',
         peek: true,
         reducedMotion: false,

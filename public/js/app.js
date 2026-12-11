@@ -27,7 +27,6 @@
   ];
 
   const SORTS = [
-    { id: 'relevance', label: 'Relevance', icon: 'sparkles' },
     { id: 'name', label: 'Name A → Z', icon: 'sort' },
     { id: 'nameDesc', label: 'Name Z → A', icon: 'sort' },
     { id: 'date', label: 'Newest first', icon: 'clock' },
@@ -41,18 +40,15 @@
     view: 'search',
     scope: 'everything',
     chipKind: null,
+    dirFilter: '',
     layout: store.state.settings.layout || 'list',
     sort: 'date',
     filters: { sizes: new Set(), dates: new Set(), flags: new Set() },
-    smartDismissed: new Set(),
-    lastSmart: [],
     query: '',
     run: null,
     activeId: null,
     multi: new Set(),
     renderLimit: 80,
-    suggestIndex: -1,
-    suggestItems: [],
     lastTook: null,
     browserFiles: new Map(),
     fsRoots: new Map(),
@@ -119,7 +115,7 @@
 
   function cacheRefs() {
     const ids = [
-      'app', 'query', 'field', 'suggest', 'underField', 'btnClear', 'smartToggle', 'fieldKbd',
+      'app', 'query', 'field', 'underField', 'btnClear',
       'scopes', 'indexState', 'indexCount', 'btnIndex', 'stageBody', 'hero', 'heroChips', 'formatStrip', 'heroStats',
       'results', 'resultsTitle', 'resultMeta', 'kindChips', 'activeFilters', 'list', 'emptyState', 'emptyArt',
       'emptyTitle', 'emptyText', 'emptyActions', 'selectionBar', 'selCount', 'resultScroll', 'listColumns',
@@ -251,18 +247,25 @@
 
     // Quick filters only make sense once there is something to filter.
     const chips = [
-      { label: 'Photos', icon: 'image', q: 'kind:image' },
-      { label: 'Music', icon: 'music', q: 'kind:audio' },
-      { label: 'Videos', icon: 'video', q: 'kind:video' },
-      { label: 'Documents', icon: 'doc', q: 'kind:doc kind:pdf' },
-      { label: 'Big files', icon: 'gauge', q: 'size:>1gb' },
-      { label: 'This week', icon: 'clock', q: 'after:week' },
+      { label: 'Photos', icon: 'image', kind: 'image' },
+      { label: 'Music', icon: 'music', kind: 'audio' },
+      { label: 'Videos', icon: 'video', kind: 'video' },
+      { label: 'Documents', icon: 'doc', kinds: ['doc', 'pdf'] },
+      { label: 'Big files', icon: 'gauge', size: 'huge' },
+      { label: 'This week', icon: 'clock', date: 'week' },
     ];
     refs.heroChips.hidden = empty;
-    refs.heroChips.innerHTML = chips.map((chip, i) => `
-      <button class="hero-chip" data-hero="${esc(chip.q)}" style="animation-delay:${i * 45}ms">
+    refs.heroChips.innerHTML = chips.map((chip, i) => {
+      const data = [
+        chip.kind ? `data-hero-kind="${chip.kind}"` : '',
+        chip.kinds ? `data-hero-kinds="${chip.kinds.join(',')}"` : '',
+        chip.size ? `data-hero-size="${chip.size}"` : '',
+        chip.date ? `data-hero-date="${chip.date}"` : '',
+      ].filter(Boolean).join(' ');
+      return `<button class="hero-chip" data-hero ${data} style="animation-delay:${i * 45}ms">
         <span data-icon="${chip.icon}"></span>${esc(chip.label)}
-      </button>`).join('');
+      </button>`;
+    }).join('');
     ui.paintIcons(refs.heroChips);
 
     // The format strip doubles as the "what does it understand" answer.
@@ -323,11 +326,10 @@
     const input = refs.query;
     input.addEventListener('focus', () => {
       refs.field.classList.add('focus');
-      if (state.view !== 'search' && state.view !== 'starred' && state.view !== 'recent') setView('search', { keepQuery: true });
+      if (state.view !== 'search') setView('search', { keepQuery: true });
     });
     input.addEventListener('blur', () => setTimeout(() => {
       refs.field.classList.remove('focus');
-      hideSuggest();
     }, 140));
     input.addEventListener('input', () => {
       state.query = input.value;
@@ -340,15 +342,12 @@
       bindField._grow = setTimeout(() => {
         if (state.renderLimit !== 80) { state.renderLimit = 80; runSearch(); }
       }, 260);
-      state.smartDismissed.clear();
-      state.forceMode = null;
       refs.field.classList.toggle('typing', true);
       clearTimeout(bindField._t);
       bindField._t = setTimeout(() => refs.field.classList.remove('typing'), 320);
       refs.btnClear.hidden = !input.value;
       if (state.view === 'library') setView('search', { keepQuery: true, silent: true });
       runSearch();
-      renderSuggest();
     });
     input.addEventListener('keydown', onQueryKeydown);
 
@@ -357,22 +356,9 @@
       state.query = '';
       state.chipKind = null;
       refs.btnClear.hidden = true;
-      hideSuggest();
       runSearch();
       input.focus();
     });
-
-    refs.smartToggle.addEventListener('click', () => {
-      const on = !store.state.settings.smart;
-      store.setSettings({ smart: on });
-      refs.smartToggle.setAttribute('aria-pressed', String(on));
-      if (!on) state.smartDismissed.clear();
-      runSearch();
-      ui.toast(on ? 'Smart language on — sentences become filters' : 'Smart language off', 'info', 'sparkles');
-    });
-    refs.smartToggle.setAttribute('aria-pressed', String(!!store.state.settings.smart));
-    const kbd = $('#fieldKbd');
-    if (kbd) kbd.textContent = `${modKey}K`;
 
     refs.btnIndex.addEventListener('click', indexFolders);
     $('#railHome').addEventListener('click', () => {
@@ -389,40 +375,27 @@
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
       ev.stopPropagation();
-      if (state.suggestItems.length && !refs.suggest.hidden) {
-        state.suggestIndex = (state.suggestIndex + 1) % state.suggestItems.length;
-        paintSuggestActive();
-      } else {
-        moveActive(1);
-      }
+      moveActive(1);
       return;
     }
-    if (ev.key === 'ArrowUp' && state.suggestItems.length && !refs.suggest.hidden && state.suggestIndex >= 0) {
+    if (ev.key === 'ArrowUp') {
       ev.preventDefault();
       ev.stopPropagation();
-      state.suggestIndex--;
-      if (state.suggestIndex < 0) state.suggestIndex = -1;
-      paintSuggestActive();
+      moveActive(-1);
       return;
     }
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
-      if (state.suggestIndex >= 0 && state.suggestItems[state.suggestIndex]) {
-        applySuggestion(state.suggestItems[state.suggestIndex]);
-        return;
-      }
       runSearch({ commit: true });
       if (state.run && state.run.results.length) {
         state.activeId = state.run.results[0].entry.id;
         paintActive();
         openPreview(entryById(state.activeId));
       }
-      hideSuggest();
       return;
     }
     if (ev.key === 'Escape') {
-      if (!refs.suggest.hidden) { hideSuggest(); ev.stopPropagation(); return; }
       if (refs.query.value) {
         refs.query.value = '';
         state.query = '';
@@ -430,51 +403,6 @@
         runSearch();
       } else refs.query.blur();
     }
-    if (ev.key === 'Tab' && !refs.suggest.hidden && state.suggestItems.length) {
-      ev.preventDefault();
-      ev.stopPropagation();
-      applySuggestion(state.suggestItems[0]);
-    }
-  }
-
-  function renderSuggest() {
-    const q = state.query.trim();
-    if (!q || document.activeElement !== refs.query) { hideSuggest(); return; }
-    const items = search.suggestions(q, store.state.entries).map((s) => ({
-      type: s.type, label: s.label, hint: s.hint, icon: s.icon, query: s.query,
-      title: s.label,
-    }));
-    const files = (state.run?.results || []).slice(0, 4).map((r) => ({
-      type: 'file', label: r.entry.name, hint: parentFolder(r.entry), icon: NS.kindOf(r.entry).icon,
-      entry: r.entry, title: r.entry.name,
-    }));
-    state.suggestItems = [...items, ...files];
-    state.suggestIndex = -1;
-    if (!state.suggestItems.length) { hideSuggest(); return; }
-    let html = '';
-    const filterItems = items.filter((i) => i.type !== 'file');
-    const fileItems = state.suggestItems.filter((i) => i.type === 'file');
-    if (filterItems.length) {
-      html += '<div class="sg-label">Refine</div>';
-      html += filterItems.map((item) => `<button class="sg-item" data-sg="${esc(item.query)}"><span data-icon="${item.icon}"></span><b>${highlightText(item.label, q)}</b><span class="sg-hint">${esc(item.hint)}</span></button>`).join('');
-    }
-    if (fileItems.length) {
-      html += '<div class="sg-label">Jump to file</div>';
-      html += fileItems.map((item) => `<button class="sg-item" data-sg-file="${esc(item.entry.id)}"><span data-icon="${item.icon}"></span><b>${highlightText(esc(item.entry.name), q)}</b><span class="sg-hint">${esc(item.hint)}</span></button>`).join('');
-    }
-    refs.suggest.innerHTML = html;
-    refs.suggest.hidden = false;
-    ui.paintIcons(refs.suggest);
-    refs.suggest.querySelectorAll('[data-sg]').forEach((b) => b.addEventListener('mousedown', (ev) => {
-      ev.preventDefault();
-      applyQuery(b.dataset.sg);
-    }));
-    refs.suggest.querySelectorAll('[data-sg-file]').forEach((b) => b.addEventListener('mousedown', (ev) => {
-      ev.preventDefault();
-      hideSuggest();
-      const entry = entryById(b.dataset.sgFile);
-      if (entry) { state.activeId = entry.id; openPreview(entry); paintActive(); }
-    }));
   }
 
   function highlightText(text, q) {
@@ -486,35 +414,10 @@
     return esc(text.slice(0, at)) + `<mark>${esc(raw)}</mark>` + esc(text.slice(at + needle.length));
   }
 
-  function paintSuggestActive() {
-    const nodes = refs.suggest.querySelectorAll('.sg-item');
-    nodes.forEach((n, i) => n.classList.toggle('active', i === state.suggestIndex));
-    if (state.suggestIndex >= 0) nodes[state.suggestIndex]?.scrollIntoView({ block: 'nearest' });
-  }
-
-  function hideSuggest() {
-    refs.suggest.hidden = true;
-    state.suggestIndex = -1;
-    state.suggestItems = [];
-  }
-
-  function applySuggestion(item) {
-    if (item.entry) {
-      hideSuggest();
-      state.activeId = item.entry.id;
-      openPreview(item.entry);
-      paintActive();
-      return;
-    }
-    applyQuery(item.query);
-  }
-
   function applyQuery(q) {
-    state.forceMode = null;
     refs.query.value = q;
     state.query = q;
     refs.btnClear.hidden = !q;
-    hideSuggest();
     refs.query.focus();
     runSearch();
   }
@@ -524,155 +427,63 @@
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
-     Smart language
-     ═══════════════════════════════════════════════════════════════════════ */
-  const KIND_WORDS = [
-    [/^(photos?|pictures?|images?|pics?|screenshots?|wallpapers?)$/i, 'image', 'image', 'Pictures'],
-    [/^(videos?|movies?|clips?|footage)$/i, 'video', 'video', 'Video'],
-    [/^(music|songs?|audio|sounds?|tracks?|podcasts?)$/i, 'audio', 'audio', 'Audio'],
-    [/^(pdfs?)$/i, 'pdf', 'pdf', 'PDF'],
-    [/^(docs?|documents?|texts?|notes?|markdown)$/i, 'doc', 'doc', 'Documents'],
-    [/^(spreadsheets?|sheets?|excel|csv)$/i, 'sheet', 'sheet', 'Sheets'],
-    [/^(slides?|decks?|presentations?|pptx?|keynotes?)$/i, 'slide', 'slide', 'Slides'],
-    [/^(code|scripts?|source)$/i, 'code', 'code', 'Code'],
-    [/^(zips?|archives?|backups?)$/i, 'archive', 'archive', 'Archives'],
-    [/^(fonts?|typefaces?)$/i, 'font', 'font', 'Fonts'],
-    [/^(datasets?|data|json)$/i, 'data', 'data', 'Datasets'],
-    [/^(designs?|psds?|blends?|figma)$/i, 'design', 'design', 'Design files'],
-  ];
-
-  const STOP = new Set(['the', 'a', 'an', 'my', 'me', 'show', 'find', 'get', 'all', 'any', 'of', 'in', 'on', 'at', 'for', 'from', 'file', 'files', 'that', 'this', 'these', 'those', 'with', 'and', 'or', 'to', 'is', 'are', 'was', 'were', 'be', 'been', 'edited', 'modified', 'created', 'changed', 'updated', 'made', 'i', 'we', 'you', 'it', 'please', 'some']);
-
-  function analyzeSmart(text) {
-    const chips = [];
-    const words = String(text || '').split(/\s+/).filter(Boolean);
-    const kept = [];
-    let i = 0;
-    const push = (key, label, query, iconName) => {
-      if (!chips.some((c) => c.key === key)) chips.push({ key, label, query, icon: iconName });
-    };
-    while (i < words.length) {
-      const raw = words[i];
-      const w = raw.replace(/[",.?!]+$/g, '');
-      const lower = w.toLowerCase();
-      // multi-word time phrases
-      const pair = `${lower} ${(words[i + 1] || '').toLowerCase().replace(/[",.?!]+$/g, '')}`;
-      if (pair === 'last week' || lower === 'thisweek' || lower === 'weekly') { push('after:week', 'last week', 'after:week', 'clock'); i += pair === 'last week' ? 2 : 1; continue; }
-      if (pair === 'last month') { push('after:month', 'last month', 'after:month', 'calendar'); i += 2; continue; }
-      if (pair === 'last year') { push('after:year', 'this year', 'after:year', 'calendar'); i += 2; continue; }
-      if (pair === 'this week') { push('after:week', 'this week', 'after:week', 'clock'); i += 2; continue; }
-      if (lower === 'today' || lower === 'tonight') { push('after:today', 'today', 'after:today', 'clock'); i++; continue; }
-      if (lower === 'yesterday') { push('yesterday', 'yesterday', 'after:yesterday', 'clock'); i++; continue; }
-      if (lower === 'recent' || lower === 'latest' || lower === 'new' || lower === 'newest') { push('after:week', 'recent', 'after:week', 'clock'); i++; continue; }
-      if (lower === 'about' || lower === 'regarding' || lower === 'mentioning' || lower === 'containing' || lower === 'named' || lower === 'called') { i++; continue; }
-
-      let matchedKind = false;
-      for (const [re, kind, iconName, label] of KIND_WORDS) {
-        if (re.test(raw)) { push(`kind:${kind}`, label, `kind:${kind}`, iconName); i++; matchedKind = true; break; }
-      }
-      if (matchedKind) continue;
-
-      if (/^(big|large|huge|heavy)$/.test(lower)) { push('size:big', 'over 100 MB', 'size:>100mb', 'gauge'); i++; continue; }
-      if (/^(giant|enormous|massive)$/.test(lower)) { push('size:huge', 'over 1 GB', 'size:>1gb', 'gauge'); i++; continue; }
-      if (/^(small|tiny|light)$/.test(lower)) { push('size:small', 'under 1 MB', 'size:<1mb', 'gauge'); i++; continue; }
-      if (/^(starred|favorite|favourite|favorites|favourites|pinned)$/.test(lower)) {
-        const pin = /pin/.test(lower);
-        push(pin ? 'is:pinned' : 'is:starred', pin ? 'pinned' : 'starred', pin ? 'is:pinned' : 'is:starred', pin ? 'pin' : 'star');
-        i++; continue;
-      }
-      if (/^(downloaded|downloads)$/.test(lower)) { push('in:downloads', 'in Downloads', 'in:Downloads', 'download'); i++; continue; }
-      if (/^(screenshots?)$/.test(lower)) { push('in:screenshot', 'in Screenshots', 'in:Screenshot', 'image'); i++; continue; }
-      if (/^(wallpaper|wallpapers|backgrounds?)$/.test(lower)) { push('tag:wallpaper', 'wallpapers', 'tag:wallpaper', 'image'); i++; continue; }
-
-      // "from <place>" — keep place as token
-      if (lower === 'from' || lower === 'in' || lower === 'near') { i++; continue; }
-
-      if (STOP.has(lower)) { i++; continue; }
-      kept.push(w);
-      i++;
-    }
-    const kindChips = chips.filter((c) => c.key.startsWith('kind:'));
-    const filterChips = chips.filter((c) => !c.key.startsWith('kind:'));
-    const keywords = kept.join(' ');
-    const filters = chips.map((c) => c.query).join(' ');
-    let mode = 'both';
-    let keywordHits = 0;
-    let filterHits = 0;
-    if (keywords) {
-      keywordHits = search.run(store.state.entries, keywords, { fuzzy: true }).total;
-      filterHits = search.run(store.state.entries, filters, { fuzzy: true }).total;
-      if (!keywordHits && filterChips.length) mode = 'filters';
-      else if (!filterHits) mode = 'keywords';
-    } else if (filters) {
-      mode = 'filters';
-    } else {
-      mode = 'keywords';
-    }
-    const effective = mode === 'keywords' ? keywords : mode === 'filters' ? filters : `${keywords} ${filters}`.trim();
-    return { chips, tokens: kept, effective, kindChips, keywords, filters, mode, keywordHits };
-  }
-
-  function smartQuery() {
-    const s = store.state.settings;
-    if (!s.smart || !state.query.trim()) { state.lastSmart = []; return { query: state.query, chips: [] }; }
-    const analysis = analyzeSmart(state.query);
-    const chips = analysis.chips.filter((c) => !state.smartDismissed.has(c.key));
-    state.lastSmart = chips;
-    state.smartMode = analysis.mode;
-    state.smartKeywords = analysis.keywords;
-    state.smartFilters = analysis.filters;
-    return { query: analysis.effective, chips, mode: analysis.mode, keywords: analysis.keywords };
-  }
-
-  /* ═══════════════════════════════════════════════════════════════════════
      Effective query + run
      ═══════════════════════════════════════════════════════════════════════ */
-  function filterQuery() {
-    const parts = [];
-    const { sizes, dates, flags } = state.filters;
-    sizes.forEach((size) => {
-      if (size === 'tiny') parts.push('size:<100kb');
-      if (size === 'small') parts.push('size:>100kb size:<10mb');
-      if (size === 'big') parts.push('size:>10mb size:<500mb');
-      if (size === 'huge') parts.push('size:>500mb');
-    });
-    dates.forEach((d) => parts.push(`after:${d}`));
-    flags.forEach((f) => parts.push(`is:${f}`));
-    return parts.join(' ');
-  }
-
   function scopeKinds() {
     const scope = SCOPES.find((s) => s.id === state.scope);
     return scope && scope.kinds ? scope.kinds : null;
   }
 
-  function runSearch(opts = {}) {
-    const smart = smartQuery();
-    let smartEffective = smart.query;
-    if (state.forceMode) {
-      const kw = state.smartKeywords || '';
-      const fl = state.smartFilters || '';
-      smartEffective = state.forceMode === 'keywords' ? kw : state.forceMode === 'filters' ? fl : `${kw} ${fl}`.trim();
+  /* chipKind is a single format (format strip) or a list (hero chip).
+     Always returns a list so callers can test membership unguarded. */
+  function chipKinds() {
+    if (!state.chipKind) return [];
+    return Array.isArray(state.chipKind) ? state.chipKind : [state.chipKind];
+  }
+
+  function chipKindLabel() {
+    return (chipKinds() || []).map((k) => NS.kinds[k]?.label || k).join(' + ');
+  }
+
+  /* UI filter state → the structured filter object search.run() expects.
+     Nothing here is typed by the user; it is all built from chips/popovers. */
+  function buildFilters() {
+    const f = { sizes: [], flags: [], dirs: [] };
+    state.filters.sizes.forEach((s) => {
+      const preset = search.SIZE_PRESETS[s];
+      if (preset) f.sizes.push(...preset);
+    });
+    state.filters.flags.forEach((fl) => f.flags.push(fl));
+    if (state.dirFilter) f.dirs.push(search.normalize(state.dirFilter));
+    const d = [...state.filters.dates][0];
+    if (d) {
+      const now = new Date();
+      const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      if (d === 'today') f.after = start.getTime();
+      else if (d === 'week') { start.setDate(start.getDate() - start.getDay()); f.after = start.getTime(); }
+      else if (d === 'month') { start.setDate(1); f.after = start.getTime(); }
+      else if (d === 'year') { start.setMonth(0, 1); f.after = start.getTime(); }
     }
-    const effective = [smartEffective, filterQuery()].filter(Boolean).join(' ').trim();
+    return f;
+  }
+
+  function runSearch(opts = {}) {
     const entries = entriesForView();
-    const run = search.run(entries, effective, {
+    const run = search.run(entries, state.query, {
       sort: state.sort,
       showHidden: store.state.settings.showHidden,
-      fuzzy: store.state.settings.fuzzy !== false,
-      kindsAny: state.chipKind ? [state.chipKind] : null,
+      kindsAny: chipKinds(),
       scopeKinds: scopeKinds(),
+      filters: buildFilters(),
     });
     state.run = run;
     state.lastTook = run.took;
     if (run.took != null && run.total > 0) {
       state.recentTook = (state.recentTook || []).concat(run.took).slice(-30);
     }
-    state.smartChips = smart.chips;
-    state.effectiveQuery = effective;
-    if (state.view === 'search' || state.view === 'starred' || state.view === 'recent') {
-      const hasQuery = !!effective.trim();
-      const showResults = hasQuery || state.view !== 'search' || state.chipKind || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
+    if (state.view === 'search') {
+      const hasQuery = !!state.query.trim();
+      const showResults = hasQuery || state.chipKind || state.dirFilter || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
       refs.app.dataset.mode = showResults ? 'results' : 'hero';
       refs.hero.hidden = showResults;
       if (!showResults) renderHistory();
@@ -712,13 +523,7 @@
   }
 
   function entriesForView() {
-    if (state.view === 'starred') return store.state.entries.filter((e) => e.starred);
     return store.state.entries;
-  }
-
-  const SMART_MODE_LABEL = { both: 'Words + filters', keywords: 'Words only', filters: 'Filters only' };
-  function effectiveMode() {
-    return state.forceMode || state.smartMode || 'both';
   }
 
   function renderUnderField(run, opts = {}) {
@@ -730,26 +535,11 @@
         <span class="uf-item">${icon('gauge', { size: 13 })}<b>${state.lastTook != null ? Math.max(1, Math.round(state.lastTook)) : '—'} ms</b> last query</span>`;
       return;
     }
-    const smartChips = (state.smartChips || []).map((chip) => `<button class="uf-filter" data-smart="${esc(chip.key)}" title="Remove this interpretation">${icon(chip.icon, { size: 10 })}${esc(chip.label)}${icon('close', { size: 9 })}</button>`).join('');
     wrap.innerHTML = `
       <span class="uf-item">${icon('search', { size: 13 })}<b>${fmtNum(run.total)}</b> ${run.total === 1 ? 'result' : 'results'} in <b>${fmtTime(run.took)}</b></span>
       <span class="uf-sep"></span>
       <span class="uf-item">${icon('layers', { size: 13 })}scanned <b>${fmtNum(run.scanned)}</b> entries</span>
-      ${run.loose ? `<span class="uf-sep"></span><span class="uf-item" style="color:var(--warn)">${icon('wand', { size: 13 })}loose fuzzy mode</span>` : ''}
-      ${run.kindsSelected.length ? `<span class="uf-sep"></span><span class="uf-item">${icon('filter', { size: 13 })}${run.kindsSelected.map((k) => `<span class="uf-filter">${esc(NS.kinds[k]?.label || k)}</span>`).join(' ')}</span>` : ''}
-      ${smartChips ? `<span class="uf-sep"></span><span class="uf-item" style="gap:5px">${icon('sparkles', { size: 13 })}${smartChips}</span>` : ''}
-      ${(state.smartKeywords && state.smartFilters) ? `<span class="uf-sep"></span><button class="uf-toggle" data-smart-mode="${effectiveMode()}" title="Cycle: words + filters → words only → filters only">${icon('swap', { size: 12 })}${SMART_MODE_LABEL[effectiveMode()]}</button>` : ''}`;
-    wrap.querySelectorAll('[data-smart-mode]').forEach((btn) => btn.addEventListener('click', () => {
-      const cur = effectiveMode();
-      state.forceMode = cur === 'both' ? 'keywords' : cur === 'keywords' ? 'filters' : 'both';
-      runSearch();
-    }));
-    wrap.querySelectorAll('[data-smart]').forEach((btn) => {
-      btn.addEventListener('click', () => {
-        state.smartDismissed.add(btn.dataset.smart);
-        runSearch();
-      });
-    });
+      ${state.chipKind ? `<span class="uf-sep"></span><span class="uf-item">${icon('filter', { size: 13 })}<span class="uf-filter">${esc(chipKindLabel())}</span></span>` : ''}`;
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -889,17 +679,6 @@
     return { violet: '#a78bfa', cyan: '#22d3ee', green: '#34d399', amber: '#fbbf24', rose: '#fb7185' }[tone] || '#a78bfa';
   }
 
-  function dayBucket(ts) {
-    const now = new Date();
-    const d = new Date(ts || 0);
-    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
-    if (d.getTime() >= startToday) return 'Today';
-    if (d.getTime() >= startToday - 86400e3) return 'Yesterday';
-    if (d.getTime() >= startToday - 6 * 86400e3) return 'Earlier this week';
-    if (d.getTime() >= startToday - 30 * 86400e3) return 'This month';
-    return 'Older';
-  }
-
   function renderResults(run) {
     const list = refs.list;
     list.dataset.layout = state.layout;
@@ -921,28 +700,13 @@
     refs.emptyState.hidden = true;
 
     let html = '';
-    if (state.view === 'recent') {
-      let bucket = null;
-      let count = 0;
-      const buckets = [];
-      for (const item of items) {
-        const b = dayBucket(item.entry.modified);
-        if (b !== bucket) { bucket = b; buckets.push({ name: b, items: [] }); }
-        buckets[buckets.length - 1].items.push(item);
-        count++;
-      }
-      html = buckets.map((group) => `
-        <div class="group-head"><span>${esc(group.name)}</span><i>${group.items.length}</i><em></em></div>
-        ${group.items.map((item, i) => rowHTML(item, i, state.view)).join('')}`).join('');
-    } else {
-      html = items.map((item, i) => rowHTML(item, i, state.view)).join('');
-    }
+    html = items.map((item, i) => rowHTML(item, i, state.view)).join('');
 
     if (run.results.length > items.length) {
       html += `<button class="load-more" id="loadMore">Load ${Math.min(120, run.results.length - items.length)} more · ${fmtNum(run.results.length - items.length)} remaining</button>`;
     }
     list.hidden = false;
-    const recycle = state.layout === 'list' && state.view !== 'recent'
+    const recycle = state.layout === 'list'
       && list.querySelectorAll('article.row').length === items.length;
     if (recycle) {
       // Same geometry, new content: patch in place so the browser never
@@ -966,12 +730,16 @@
   }
 
   function viewTitle(run) {
-    const map = { search: 'Results', starred: 'Starred', recent: 'Recent activity' };
-    let title = map[state.view] || 'Results';
+    let title = 'Results';
     if (state.view === 'search') {
-      if (state.chipKind) title = NS.kinds[state.chipKind]?.plural || 'Results';
-      else if (!state.effectiveQuery && state.scope !== 'everything') title = SCOPES.find((s) => s.id === state.scope)?.label || 'Results';
-      else if (!state.effectiveQuery) title = 'All files';
+      if (state.chipKind) {
+        const list = chipKinds();
+        title = list.length > 1
+          ? list.map((k) => NS.kinds[k]?.plural || k).join(' + ')
+          : NS.kinds[list[0]]?.plural || 'Results';
+      }
+      else if (!state.query && state.scope !== 'everything') title = SCOPES.find((s) => s.id === state.scope)?.label || 'Results';
+      else if (!state.query) title = 'All files';
     }
     refs.resultsTitle.textContent = title;
   }
@@ -981,12 +749,13 @@
     if (!run.facets.length) { wrap.innerHTML = ''; return; }
     const facets = run.facets.slice(0, 9);
     wrap.innerHTML = facets.map((f, i) => `
-      <button class="kind-chip ${state.chipKind === f.kind ? 'on' : ''}" data-chip="${f.kind}" style="--kc:${f.color};animation-delay:${i * 25}ms" title="Filter to ${esc(f.plural)}">
+      <button class="kind-chip ${chipKinds().includes(f.kind) ? 'on' : ''}" data-chip="${f.kind}" style="--kc:${f.color};animation-delay:${i * 25}ms" title="Filter to ${esc(f.plural)}">
         ${icon(f.icon, { size: 13 })}<span>${esc(f.plural)}</span><span class="kc-count">${fmtNum(f.count)}</span>
       </button>`).join('') + (state.chipKind ? `<button class="kind-chip" data-chip="" style="--kc:var(--faint)">${icon('close', { size: 12 })}<span>Clear format</span></button>` : '');
     wrap.querySelectorAll('[data-chip]').forEach((btn) => btn.addEventListener('click', () => {
       const kind = btn.dataset.chip;
-      state.chipKind = !kind || state.chipKind === kind ? null : kind;
+      const active = chipKinds();
+      state.chipKind = !kind || (active.length === 1 && active[0] === kind) ? null : kind;
       state.renderLimit = 80;
       runSearch();
     }));
@@ -994,7 +763,8 @@
 
   function filterLabels() {
     const out = [];
-    if (state.chipKind) out.push({ key: `kind`, label: `Format: ${NS.kinds[state.chipKind]?.label || state.chipKind}`, clear: () => { state.chipKind = null; } });
+    if (state.chipKind) out.push({ key: `kind`, label: `Format: ${chipKindLabel()}`, clear: () => { state.chipKind = null; } });
+    if (state.dirFilter) out.push({ key: 'dir', label: `In: ${state.dirFilter}`, clear: () => { state.dirFilter = ''; } });
     state.filters.sizes.forEach((s) => out.push({
       key: `size-${s}`, label: { tiny: 'Under 100 KB', small: '100 KB – 10 MB', big: '10 – 500 MB', huge: 'Over 500 MB' }[s],
       clear: () => state.filters.sizes.delete(s),
@@ -1012,76 +782,36 @@
     return out;
   }
 
-  function parsedFilterLabels() {
-    const out = [];
-    const parsed = state.run?.parsed;
-    if (!parsed) return out;
-    const f = parsed.filters;
-    const uiSizePreset = f.size.length > 1 && state.filters.sizes.size > 0;
-    if (uiSizePreset) return out;
-    f.kinds.forEach((k) => out.push({ key: `qkind:${k.value}`, label: `Format: ${NS.kinds[k.value]?.label || k.value}` }));
-    f.exts.forEach((x) => out.push({ key: `qext:${x.value}`, label: `Extension: .${x.value}` }));
-    f.tags.forEach((t) => out.push({ key: `qtag:${t.value}`, label: `Tag: ${t.value}` }));
-    f.dirs.forEach((d) => out.push({ key: `qdir:${d.value}`, label: `Folder: ${d.value}` }));
-    f.flags.forEach((fl) => out.push({ key: `qflag:${fl.value}`, label: { starred: 'Starred', pinned: 'Pinned', recent: 'Recent', thumb: 'Has artwork' }[fl.value] || fl.value }));
-    if (f.after) out.push({ key: 'qafter', label: `After ${new Date(f.after).toLocaleDateString()}` });
-    f.size.forEach((sz) => out.push({ key: `qsize:${sz.op}${sz.value}`, label: `Size ${sz.op === '=' ? '=' : sz.op} ${fmtBytes(sz.value)}` }));
-    return out;
-  }
-
-  function stripQueryFilter(key) {
-    const [kind, value] = key.split(/:(.*)/);
-    const raw = state.query.trim();
-    if (!raw) return;
-    let next = raw;
-    if (kind === 'qkind') next = raw.replace(new RegExp(`(^|\\s)(-?)(kind|type|format):\\s*"?${escRe(value)}"?`, 'gi'), ' ');
-    if (kind === 'qext') next = raw.replace(new RegExp(`(^|\\s)(-?)(ext):\\s*"?${escRe(value)}"?`, 'gi'), ' ');
-    if (kind === 'qtag') next = raw.replace(new RegExp(`(^|\\s)(-?)(tag|tags):\\s*"?${escRe(value)}"?`, 'gi'), ' ');
-    if (kind === 'qdir') next = raw.replace(new RegExp(`(^|\\s)(-?)(in|folder|path):\\s*"${escRe(value)}"`, 'gi'), ' ');
-    if (kind === 'qflag') next = raw.replace(new RegExp(`(^|\\s)(-?)(is):\\s*${escRe(value)}`, 'gi'), ' ');
-    if (kind === 'qafter') next = raw.replace(/(^|\s)(after|modified):\s*\S+/gi, ' ');
-    if (kind === 'qsize') next = raw.replace(/(^|\s)size:\s*\S+/gi, ' ');
-    applyQuery(next.replace(/\s{2,}/g, ' ').trim());
-  }
-
-  function escRe(str) {
-    return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  }
-
   function renderActiveFilters() {
     const labels = filterLabels();
-    const parsedLabels = parsedFilterLabels();
     const wrap = refs.activeFilters;
-    const count = state.filters.sizes.size + state.filters.dates.size + state.filters.flags.size;
+    const count = (state.chipKind ? 1 : 0) + (state.dirFilter ? 1 : 0) + state.filters.sizes.size + state.filters.dates.size + state.filters.flags.size;
     if (refs.filterCount) {
       refs.filterCount.hidden = count === 0;
       refs.filterCount.textContent = String(count);
     }
     refs.btnFilters.classList.toggle('on', count > 0);
-    if (!labels.length && !parsedLabels.length) { wrap.hidden = true; wrap.innerHTML = ''; return; }
+    if (!labels.length) { wrap.hidden = true; wrap.innerHTML = ''; return; }
     wrap.hidden = false;
     wrap.innerHTML = labels.map((l) => `<span class="af">${esc(l.label)}<button data-af="${esc(l.key)}" aria-label="Remove filter">${icon('close', { size: 9 })}</button></span>`).join('')
-      + parsedLabels.map((l) => `<span class="af">${esc(l.label)}<button data-qaf="${esc(l.key)}" aria-label="Remove from query">${icon('close', { size: 9 })}</button></span>`).join('')
       + `<button class="af-clear" id="afClear">Clear all</button>`;
     wrap.querySelectorAll('[data-af]').forEach((btn) => btn.addEventListener('click', () => {
       const found = labels.find((l) => l.key === btn.dataset.af);
       if (found) { found.clear(); state.renderLimit = 80; runSearch(); }
     }));
-    wrap.querySelectorAll('[data-qaf]').forEach((btn) => btn.addEventListener('click', () => stripQueryFilter(btn.dataset.qaf)));
     document.getElementById('afClear')?.addEventListener('click', () => {
       state.chipKind = null;
+      state.dirFilter = '';
       state.filters.sizes.clear();
       state.filters.dates.clear();
       state.filters.flags.clear();
       syncFilterPopover();
-      const stripped = state.query.replace(/(^|\s)(kind|type|format|ext|tag|tags|in|folder|path|is|after|before|modified|size):("[^"]*"|\S+)/gi, ' ').replace(/\s{2,}/g, ' ').trim();
-      if (stripped !== state.query) { refs.query.value = stripped; state.query = stripped; refs.btnClear.hidden = !stripped; }
       runSearch();
     });
   }
 
   function renderEmpty(run) {
-    const q = state.effectiveQuery || state.query;
+    const q = state.query;
 
     // Nothing indexed at all is a different situation from "no match":
     // it needs a first action, not a search tip.
@@ -1102,19 +832,16 @@
       refs.emptyActions.querySelector('[data-empty-import]')?.addEventListener('click', () => refs.fileInput.click());
       return;
     }
-    const hasFilters = run.parsed.filters.active || state.chipKind || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
+    const hasFilters = state.chipKind || state.dirFilter || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
     refs.emptyArt.innerHTML = ui.emptyArt('search');
-    refs.emptyTitle.textContent = state.view === 'starred' ? 'Nothing starred yet' : 'No signal for that query';
-    refs.emptyText.textContent = state.view === 'starred'
-      ? 'Star a file with S or the star button and it will wait for you here.'
-      : hasFilters
-        ? 'Your query is fine — the active filters are narrowing it to nothing. Try relaxing one.'
-        : `Nothing matched “${q}”. Check the spelling, try fewer words, or search only part of the name.`;
+    refs.emptyTitle.textContent = 'No signal for that query';
+    refs.emptyText.textContent = hasFilters
+      ? 'Your query is fine — the active filters are narrowing it to nothing. Try relaxing one.'
+      : `Nothing matched “${q}”. Check the spelling, try fewer words, or search only part of the name.`;
     const actions = [];
     if (state.chipKind) actions.push({ label: 'Clear format filter', run: () => { state.chipKind = null; runSearch(); } });
     if (state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size) actions.push({ label: 'Reset filters', run: () => { state.filters.sizes.clear(); state.filters.dates.clear(); state.filters.flags.clear(); syncFilterPopover(); runSearch(); } });
-    if (q && state.smartChips?.length) actions.push({ label: 'Drop smart filters', run: () => { state.smartDismissed = new Set(state.smartChips.map((c) => c.key)); runSearch(); } });
-    if (q) actions.push({ label: 'Search everything', run: () => { state.scope = 'everything'; state.chipKind = null; state.filters.sizes.clear(); state.filters.dates.clear(); state.filters.flags.clear(); renderScopes(); runSearch(); } });
+    if (q) actions.push({ label: 'Search everything', run: () => { state.scope = 'everything'; state.chipKind = null; state.dirFilter = ''; state.filters.sizes.clear(); state.filters.dates.clear(); state.filters.flags.clear(); renderScopes(); runSearch(); } });
     refs.emptyActions.innerHTML = actions.map((a, i) => `<button class="ghost-btn ${i === 0 ? 'primary' : ''}" data-empty="${i}">${a.icon ? icon(a.icon, { size: 14 }) : ''}${esc(a.label)}</button>`).join('');
     refs.emptyActions.querySelectorAll('[data-empty]').forEach((btn) => btn.addEventListener('click', () => actions[Number(btn.dataset.empty)].run()));
   }
@@ -1178,7 +905,6 @@
     list.addEventListener('click', (ev) => {
       const row = ev.target.closest('.row');
       if (!row) return;
-      hideSuggest();
       const id = row.dataset.id;
       const act = ev.target.closest('[data-act]');
       if (act) {
@@ -1228,7 +954,6 @@
       openRowMenu(entryById(row.dataset.id), { left: ev.clientX, top: ev.clientY, width: 0, height: 0, right: ev.clientX, bottom: ev.clientY });
     });
 
-    refs.results.addEventListener('pointerenter', () => { if (refs.suggest && !refs.suggest.hidden) hideSuggest(); });
     refs.selectionBar.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-sel]');
       if (!btn) return;
@@ -1254,6 +979,16 @@
         const first = entries[0];
         if (first) openPreview(first);
       }
+      if (action === 'delete') {
+        const rect = btn.getBoundingClientRect();
+        const native = entries.every((e) => e.source === 'native') && !!window.nova?.trashPath;
+        const bin = NS.platform?.platform === 'darwin' ? 'Trash' : 'Recycle Bin';
+        ui.showContextMenu(rect.left, rect.top - 8, [
+          { id: 'del', label: native ? `Move ${entries.length} file${entries.length === 1 ? '' : 's'} to the ${bin}` : `Remove ${entries.length} file${entries.length === 1 ? '' : 's'} from the index`,
+            icon: 'trash', danger: true, run: () => confirmDelete(entries, native, bin) },
+          { id: 'cancel', label: 'Cancel', icon: 'close', run: () => {} },
+        ]);
+      }
     });
   }
 
@@ -1269,7 +1004,6 @@
     paintActive();
     if (state.run) renderKindChips(state.run);
     ui.toast(entry.starred ? 'Starred · saved to this device' : 'Star removed', entry.starred ? 'good' : 'info', 'star');
-    if (state.view === 'starred') runSearch();
   }
 
   function openRowMenu(entry, rect) {
@@ -1285,6 +1019,8 @@
       { sep: true },
       { id: 'folder', label: 'Search this folder', icon: 'folder', run: () => drillInto(entry) },
       { id: 'tag', label: 'Add a tag…', icon: 'tag', run: () => addTagFlow(entry) },
+      { sep: true },
+      { id: 'delete', label: 'Delete…', icon: 'trash', danger: true, key: 'Del', run: () => deleteEntry(entry, rect) },
     ];
     if (entry.source === 'native' && window.nova) {
       items.push({ sep: true });
@@ -1299,6 +1035,56 @@
       ? (await window.nova.copyPath(entry.path)).ok
       : await U.copyText(entry.path || entry.name);
     ui.toast(ok ? 'Path copied to clipboard' : 'Clipboard unavailable', ok ? 'good' : 'warn', 'copy');
+  }
+
+  /* Delete: native files go to the OS trash (Recycle Bin / Trash), entries
+     that only live in the index leave the index. Always two steps — a menu
+     pick plus an explicit confirm — so one stray click loses nothing. */
+  function deleteEntry(entry, rect) {
+    if (!entry) return;
+    const native = entry.source === 'native' && !!window.nova?.trashPath;
+    const bin = NS.platform?.platform === 'darwin' ? 'Trash' : 'Recycle Bin';
+    const target = U.clampText(entry.name, 30);
+    ui.showContextMenu(rect.left, rect.bottom || rect.top, [
+      { id: 'del', label: native ? `Move “${target}” to ${bin}` : `Remove “${target}” from the index`,
+        icon: 'trash', danger: true, run: () => confirmDelete([entry], native, bin) },
+      { id: 'cancel', label: 'Cancel', icon: 'close', run: () => {} },
+    ]);
+  }
+
+  async function confirmDelete(entries, native, bin) {
+    if (native) {
+      // Native files: trash each path, stop at the first failure.
+      for (const entry of entries) {
+        const res = await window.nova.trashPath(entry.path);
+        if (!res || !res.ok) {
+          ui.toast(`Could not delete “${U.clampText(entry.name, 26)}” — ${res?.error || 'unknown error'}`, 'warn', 'trash');
+          return;
+        }
+      }
+    }
+    // Drop the entries — and, for a folder, everything indexed under it.
+    let ids = [];
+    for (const entry of entries) {
+      ids.push(entry.id);
+      if (entry.kind === 'folder' && entry.path) {
+        const prefix = String(entry.path).replace(/[\\/]+$/, '');
+        store.state.entries.forEach((e) => {
+          if (e.path && String(e.path).startsWith(prefix)) ids.push(e.id);
+        });
+      }
+    }
+    store.removeEntries(ids);
+    store.persist();
+    if (state.previewEntry && ids.includes(state.previewEntry.id)) closePreview();
+    if (state.activeId && ids.includes(state.activeId)) state.activeId = null;
+    state.multi.clear();
+    updateSelectionBar();
+    runSearch();
+    if (state.view === 'library') renderLibrary();
+    refreshMeta();
+    const what = entries.length === 1 ? `“${U.clampText(entries[0].name, 26)}”` : `${entries.length} files`;
+    ui.toast(native ? `Moved ${what} to the ${bin}` : `Removed ${what} from the index`, 'good', 'trash');
   }
 
   function saveEntry(entry) {
@@ -1323,8 +1109,19 @@
     const folder = entry.kind === 'folder' ? pathName(entry.path || entry.name) : parentFolder(entry);
     if (!folder) return;
     closePreview();
+    searchInFolder(folder);
+  }
+
+  /* Everything-like folder scope: drop into a folder and list it. */
+  function searchInFolder(folder) {
     setView('search', { keepQuery: true, silent: true });
-    applyQuery(`in:"${folder}"`);
+    state.query = '';
+    refs.query.value = '';
+    refs.btnClear.hidden = true;
+    state.chipKind = null;
+    state.dirFilter = folder;
+    state.renderLimit = 80;
+    runSearch();
     ui.toast(`Searching inside “${folder}”`, 'info', 'folder');
   }
 
@@ -1480,12 +1277,23 @@
     refs.heroChips.addEventListener('click', (ev) => {
       const chip = ev.target.closest('[data-hero]');
       if (!chip) return;
-      applyQuery(chip.dataset.hero);
+      const d = chip.dataset;
+      if (d.heroKind) state.chipKind = d.heroKind;
+      else if (d.heroKinds) state.chipKind = d.heroKinds.split(',');
+      else if (d.heroSize) { state.filters.sizes.clear(); state.filters.sizes.add(d.heroSize); }
+      else if (d.heroDate) { state.filters.dates.clear(); state.filters.dates.add(d.heroDate); }
+      state.renderLimit = 80;
+      syncFilterPopover();
+      runSearch();
     });
     refs.formatStrip.addEventListener('click', (ev) => {
       const chip = ev.target.closest('[data-fmt]');
       if (!chip) return;
-      applyQuery(`kind:${chip.dataset.fmt}`);
+      const kind = chip.dataset.fmt;
+      const active = chipKinds();
+      state.chipKind = active.length === 1 && active[0] === kind ? null : kind;
+      state.renderLimit = 80;
+      runSearch();
     });
   }
 
@@ -1515,8 +1323,7 @@
     if (!opts.silent) {
       if (view === 'search' && !state.query) refs.query.focus();
     }
-    if (view === 'recent') state.sort = 'date';
-    setSort(state.view === 'recent' ? 'date' : state.sort, { silent: true });
+    if (view === 'search' && !state.query && !opts.silent) refs.query.focus();
     runSearch();
     if (view === 'search' && !state.query && !opts.silent) refs.query.focus();
   }
@@ -1653,14 +1460,12 @@
       if (!card) return;
       const root = store.state.roots[card.dataset.root];
       if (!root) return;
-      setView('search', { keepQuery: true, silent: true });
-      applyQuery(`in:"${pathName(root.path) || root.name}"`);
+      searchInFolder(pathName(root.path) || root.name);
     });
     refs.folderGrid.addEventListener('click', (ev) => {
       const card = ev.target.closest('[data-folder]');
       if (!card) return;
-      setView('search', { keepQuery: true, silent: true });
-      applyQuery(`in:"${card.dataset.folder}"`);
+      searchInFolder(card.dataset.folder);
     });
   }
 
@@ -2099,9 +1904,7 @@
   const COMMANDS = [
     { id: 'index', title: 'Index a folder', sub: 'Scan names, formats and metadata locally', icon: 'drive', key: `${modKey}O`, run: () => indexFolders() },
     { id: 'import', title: 'Import files', sub: 'Add individual files to the index', icon: 'download', key: `${modKey}I`, run: () => refs.fileInput.click() },
-    { id: 'starred', title: 'Go to Starred', sub: 'Every file you saved', icon: 'star', key: `${modKey}2`, run: () => setView('starred') },
-    { id: 'recent', title: 'Go to Recent', sub: 'Sorted by modification time', icon: 'clock', key: `${modKey}3`, run: () => setView('recent') },
-    { id: 'library', title: 'Open Library', sub: 'Roots, folders and coverage', icon: 'layers', key: `${modKey}4`, run: () => setView('library') },
+    { id: 'library', title: 'Open Library', sub: 'Roots, folders and coverage', icon: 'layers', key: `${modKey}2`, run: () => setView('library') },
     { id: 'layout', title: 'Toggle list / grid', sub: 'Switch result layout', icon: 'grid', key: `${modKey}1`, run: () => { state.layout = state.layout === 'list' ? 'grid' : 'list'; store.setSettings({ layout: state.layout }); $$('.results-tools [data-layout]').forEach((b) => b.classList.toggle('active', b.dataset.layout === state.layout)); if (state.run) renderResults(state.run); } },
     { id: 'theme', title: 'Toggle theme', sub: 'Dark ↔ light', icon: 'moon', key: `${modKey}⇧L`, run: () => { store.setSettings({ theme: document.documentElement.dataset.theme === 'light' ? 'dark' : 'light' }); applyTheme(); } },
     { id: 'filters', title: 'Open filters', sub: 'Size, dates and flags', icon: 'filter', key: `${modKey}F`, run: () => { syncFilterPopover(); ui.togglePopover('filterPop', refs.btnFilters); } },
@@ -2153,7 +1956,7 @@
     const nq = search.normalize(q);
     const cmds = COMMANDS.filter((c) => !nq || search.normalize(c.title + ' ' + c.sub).includes(nq));
     const files = q
-      ? search.run(store.state.entries, q, { sort: 'relevance' }).results.slice(0, 5)
+      ? search.run(store.state.entries, q, { sort: 'date' }).results.slice(0, 5)
       : (state.run?.results || []).slice(0, 5);
     paletteItems = [
       ...cmds.map((c) => ({ type: 'cmd', title: c.title, sub: c.sub, icon: c.icon, key: c.key, run: c.run })),
@@ -2224,7 +2027,6 @@
         if (!refs.paletteOverlay.hidden) { closePalette(); return; }
         if (!refs.preview.hidden) { closePreview(); return; }
         if (state.multi.size) { state.multi.clear(); updateSelectionBar(); paintActive(); return; }
-        if (!refs.suggest.hidden) { hideSuggest(); return; }
         return;
       }
 
@@ -2234,9 +2036,7 @@
       if (mod && key === 'i' && !ev.shiftKey) { ev.preventDefault(); refs.fileInput.click(); return; }
       if (mod && key === 'f') { ev.preventDefault(); if (state.view === 'search' && $('#app').dataset.mode === 'hero') { applyQuery(''); } syncFilterPopover(); ui.togglePopover('filterPop', refs.btnFilters); return; }
       if (mod && key === '1') { ev.preventDefault(); state.layout = state.layout === 'list' ? 'grid' : 'list'; store.setSettings({ layout: state.layout }); $$('.results-tools [data-layout]').forEach((b) => b.classList.toggle('active', b.dataset.layout === state.layout)); if (state.run) renderResults(state.run); return; }
-      if (mod && key === '2') { ev.preventDefault(); setView('starred'); return; }
-      if (mod && key === '3') { ev.preventDefault(); setView('recent'); return; }
-      if (mod && key === '4') { ev.preventDefault(); setView('library'); return; }
+      if (mod && key === '2') { ev.preventDefault(); setView('library'); return; }
       if (mod && key === 'a' && typing) return;
       if (mod && key === 'c' && !typing && state.activeId) {
         ev.preventDefault();
@@ -2244,7 +2044,15 @@
         if (entry) copyPath(entry);
         return;
       }
-      if (mod && key === 'l') { ev.preventDefault(); refs.query.focus(); refs.query.select(); return; }
+      if (mod && key === 'l' && !ev.shiftKey) { ev.preventDefault(); refs.query.focus(); refs.query.select(); return; }
+      if ((ev.key === 'Delete' || (ev.key === 'Backspace' && mod)) && !typing && state.activeId) {
+        ev.preventDefault();
+        const entry = entryById(state.activeId);
+        const row = refs.list.querySelector(`[data-id="${state.activeId}"]`);
+        const r = row ? row.getBoundingClientRect() : { left: 90, top: 120, right: 320, bottom: 148 };
+        deleteEntry(entry, r);
+        return;
+      }
       if (mod && ev.shiftKey && key === 'l') { ev.preventDefault(); store.setSettings({ theme: document.documentElement.dataset.theme === 'light' ? 'dark' : 'light' }); applyTheme(); ui.resetSettingsForm(); return; }
 
       if (ev.key === '/' && !typing) { ev.preventDefault(); refs.query.focus(); return; }
@@ -2325,7 +2133,7 @@
       indexFolders,
       settingChanged: (key) => {
         if (key === 'reducedMotion') applyDensity();
-        if (key === 'showHidden' || key === 'fuzzy' || key === 'smart') runSearch();
+        if (key === 'showHidden') runSearch();
       },
     });
     ui.renderRoots(rootHandlers);
@@ -2341,7 +2149,7 @@
   NS.app = {
     state, runSearch, setView, applyQuery, openPreview, closePreview, openPalette, renderHistory,
     focusSearch: () => { refs.query.focus(); },
-    indexFolders, importFiles, refreshMeta, renderLibrary, boot, analyzeSmart,
+    indexFolders, importFiles, refreshMeta, renderLibrary, boot,
     ingestFiles: (files, label) => ingestFileList(files, label || 'Folder'),
     ingestNativeScan: (label, result) => {
       // Accept a synthetic folder label so whole-PC scans reuse the same mapper.

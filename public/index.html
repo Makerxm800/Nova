@@ -56,12 +56,6 @@
         <button class="rub" data-view="search" aria-label="Search">
           <span class="rub-ic" data-icon="search"></span><span class="rub-tip">Search <kbd>/</kbd></span>
         </button>
-        <button class="rub" data-view="starred" aria-label="Starred">
-          <span class="rub-ic" data-icon="star"></span><span class="rub-tip">Starred</span>
-        </button>
-        <button class="rub" data-view="recent" aria-label="Recent">
-          <span class="rub-ic" data-icon="clock"></span><span class="rub-tip">Recent</span>
-        </button>
         <button class="rub" data-view="library" aria-label="Library">
           <span class="rub-ic" data-icon="layers"></span><span class="rub-tip">Library</span>
         </button>
@@ -100,14 +94,9 @@
           <input id="query" type="text" placeholder="Search every file, folder and format…"
                  autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search files" />
           <div class="field-right">
-            <button class="smart-chip" id="smartToggle" aria-pressed="false" title="Interpret natural language">
-              <span data-icon="sparkles"></span><span>Smart</span>
-            </button>
-            <kbd class="kbd-combo" id="fieldKbd">⌘K</kbd>
             <button class="clear-btn" id="btnClear" aria-label="Clear search" hidden><span data-icon="close"></span></button>
           </div>
         </div>
-        <div class="suggest" id="suggest" role="listbox" hidden></div>
         <div class="under-field" id="underField"></div>
       </div>
 
@@ -177,6 +166,7 @@
             <button class="sel-btn" data-sel="star"><span data-icon="star"></span>Star</button>
             <button class="sel-btn" data-sel="copy"><span data-icon="copy"></span>Copy path</button>
             <button class="sel-btn" data-sel="reveal"><span data-icon="reveal"></span>Reveal</button>
+            <button class="sel-btn danger" data-sel="delete"><span data-icon="trash"></span>Delete</button>
             <button class="sel-btn ghost" data-sel="clear">Clear</button>
           </div>
         </section>
@@ -248,8 +238,6 @@
     </div>
   </div>
 </div>
-
-<!-- ── search suggestions portal ────────────────────────────────── -->
 
 <!-- ── preview lightbox ─────────────────────────────────────────── -->
 <div class="lightbox" id="lightbox" hidden>
@@ -348,12 +336,6 @@
 
       <section class="set-group">
         <h3>Search</h3>
-        <label class="set-row"><div><b>Smart language</b><small>Turn sentences into filters automatically.</small></div>
-          <span class="switch"><input type="checkbox" id="setSmart"><i></i></span>
-        </label>
-        <label class="set-row"><div><b>Fuzzy fallback</b><small>Rescue typos with loose character matching.</small></div>
-          <span class="switch"><input type="checkbox" id="setFuzzy"><i></i></span>
-        </label>
         <label class="set-row"><div><b>Show hidden files</b><small>Include dotfiles when indexing.</small></div>
           <span class="switch"><input type="checkbox" id="setHidden"><i></i></span>
         </label>
@@ -401,9 +383,9 @@
     </header>
     <div class="about-body">
       <div class="about-mark" id="aboutMark"></div>
-      <p>Version <b id="aboutVersion">2.0.0</b> · a local-first universal search for Windows, macOS and Linux.</p>
+      <p>Version <b id="aboutVersion">2.0.0</b> · a local-first universal search for Windows and macOS.</p>
       <ul>
-        <li><b>Search</b> — tiered fuzzy matching across names, folders, formats and tags, with a natural-language layer.</li>
+        <li><b>Search</b> — plain, instant matching across file names and folder paths as you type.</li>
         <li><b>Preview</b> — images, video, audio, PDF, text, code, spreadsheets, fonts, archives and design files.</li>
         <li><b>Privacy</b> — no server, no account, no telemetry. Metadata is stored in this profile only.</li>
       </ul>

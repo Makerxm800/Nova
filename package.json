@@ -1,7 +1,7 @@
 {
   "name": "nova-search",
-  "version": "2.0.0-beta.3",
-  "description": "Nova Search — a private, on-device file search with real video and music players for Windows, macOS and Linux",
+  "version": "2.0.0-beta.4",
+  "description": "Nova Search — a private, on-device file search with real video and music players for Windows and macOS",
   "main": "electron/main.cjs",
   "author": "Nova",
   "license": "MIT",
@@ -10,8 +10,7 @@
     "dev": "node scripts/dev-server.cjs",
     "dist": "electron-builder --publish never",
     "dist:win": "electron-builder --win nsis --x64 --publish never",
-    "dist:mac": "electron-builder --mac dmg --publish never",
-    "dist:linux": "electron-builder --linux AppImage --publish never"
+    "dist:mac": "electron-builder --mac dmg --publish never"
   },
   "devDependencies": {
     "electron": "^33.2.1",
@@ -61,13 +60,6 @@
       "category": "public.app-category.utilities",
       "artifactName": "Nova-Search-${version}-${arch}.${ext}",
       "darkModeSupport": true
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "category": "Utility",
-      "icon": "public/assets/icon-512.png"
     },
     "artifactName": "Nova-Search-${version}-${os}-${arch}.${ext}"
   }

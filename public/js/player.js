@@ -128,78 +128,112 @@
   }
 
   /* ------------------------------ markup --------------------------------- */
+  /* Video = CINEMA: a black box with a letterboxed picture, a title strip on
+     top and a transport that rises from the bottom edge on hover. */
   function videoMarkup(entry, key, opts = {}) {
     const m = entry.meta || {};
     const src = entry.url || '';
     const hd = m.height ? `${m.height}p` : '';
     const badge = [hd, m.fps ? `${m.fps} fps` : '', m.codec || '', m.duration ? fmt(m.duration) : '']
       .filter(Boolean).join(' · ');
-    return `<div class="np np-video-shell" data-player="video" data-key="${key}" ${opts.compact ? 'data-compact="1"' : ''}>
+    const title = NS.util.trimExt(entry.name);
+    return `<div class="np np-cinema np-video-shell" data-player="video" data-key="${key}" ${opts.compact ? 'data-compact="1"' : ''}>
       <div class="np-stage">
         <div class="np-video${opts.floating ? ' floating' : ''}">
           ${src ? `<video data-media src="${esc(src)}" playsinline preload="metadata" ${entry.thumb ? `poster="${esc(entry.thumb)}"` : ''}></video>` : `
             <div class="np-poster">${entry.thumb ? `<img src="${esc(entry.thumb)}" alt="">` : ''}
               <span class="np-play-badge">${icon('video', { size: 28 })}</span></div>`}
-          ${src ? '<button class="np-bigplay" data-act="toggle" aria-label="Play or pause">' + icon('play', { size: 30 }) + '</button>' : ''}
-          ${badge ? `<span class="np-badge">${esc(badge)}</span>` : ''}
-        </div>
-        <div class="np-scrim"></div>
-        <div class="np-transport">
-          <div class="np-track" data-act="seek" role="slider" aria-label="Seek" tabindex="0">
-            <div class="np-buffer" data-buffer></div>
-            <div class="np-fill" data-fill></div>
-            <div class="np-knob" data-knob></div>
+          <div class="np-cine-top">
+            <span class="np-cine-tag">${icon('video', { size: 11 })}Cinema</span>
+            <b class="np-cine-title" title="${esc(entry.name)}">${esc(title)}</b>
+            ${badge ? `<span class="np-badge">${esc(badge)}</span>` : ''}
           </div>
-          <div class="np-controls">
-            <button class="np-btn np-play" data-act="toggle" title="Play / pause (Space)" aria-label="Play or pause">${icon('play', { size: 18 })}</button>
-            <span class="np-time"><b data-cur>0:00</b><i>/</i><span data-dur>${fmt(m.duration || 0)}</span></span>
-            <span class="np-spacer"></span>
-            <div class="np-volgroup">
-              <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute">${icon('volume', { size: 17 })}</button>
-              <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+          ${src ? '<button class="np-bigplay" data-act="toggle" aria-label="Play or pause">' + icon('play', { size: 30 }) + '</button>' : ''}
+          <div class="np-scrim"></div>
+          <div class="np-transport">
+            <div class="np-track" data-act="seek" role="slider" aria-label="Seek" tabindex="0">
+              <div class="np-buffer" data-buffer></div>
+              <div class="np-fill" data-fill></div>
+              <div class="np-knob" data-knob></div>
             </div>
-            <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
-            <button class="np-btn" data-act="pip" title="Picture in picture" aria-label="Picture in picture">${icon('pip', { size: 17 })}</button>
-            <button class="np-btn" data-act="full" title="Fullscreen (F)" aria-label="Fullscreen">${icon('expand', { size: 17 })}</button>
-            ${opts.onOpen ? `<button class="np-btn" data-act="open" title="Open full size" aria-label="Open full size">${icon('maximize', { size: 17 })}</button>` : ''}
+            <div class="np-controls">
+              <button class="np-btn np-play" data-act="toggle" title="Play / pause (Space)" aria-label="Play or pause">${icon('play', { size: 18 })}</button>
+              <span class="np-time"><b data-cur>0:00</b><i>/</i><span data-dur>${fmt(m.duration || 0)}</span></span>
+              <span class="np-spacer"></span>
+              <div class="np-volgroup">
+                <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute">${icon('volume', { size: 17 })}</button>
+                <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+              </div>
+              <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
+              <button class="np-btn" data-act="pip" title="Picture in picture" aria-label="Picture in picture">${icon('pip', { size: 17 })}</button>
+              <button class="np-btn" data-act="full" title="Fullscreen (F)" aria-label="Fullscreen">${icon('expand', { size: 17 })}</button>
+              ${opts.onOpen ? `<button class="np-btn" data-act="open" title="Open full size" aria-label="Open full size">${icon('maximize', { size: 17 })}</button>` : ''}
+            </div>
           </div>
         </div>
       </div>
     </div>`;
   }
 
+  /* Music = DECK: artwork on the left like a turntable platter, transport and
+     VU spectrum on the right, and an "Up next" queue underneath — a player,
+     not a preview pane. */
   function audioMarkup(entry, key, opts = {}) {
     const m = entry.meta || {};
     const src = entry.url || '';
     const art = entry.thumb ? `<img src="${esc(entry.thumb)}" alt="">`
       : `<span class="np-glyph">${esc(NS.util.initials(m.artist || entry.name))}</span>`;
     const seed = NS.util.hashString(entry.name);
-    return `<div class="np np-audio${opts.floating ? ' floating' : ''}" data-player="audio" data-key="${key}">
-      <div class="np-art" style="--seed:${seed}">${art}
-        <span class="np-art-ring"></span>
-        <button class="np-art-play" data-act="toggle" aria-label="Play or pause">${icon('play', { size: 18 })}</button>
+
+    const qList = Array.isArray(opts.queueList) ? opts.queueList : [];
+    const qIndex = Number.isInteger(opts.queueIndex) ? opts.queueIndex : -1;
+    const upNext = [];
+    qList.forEach((e, i) => {
+      if (upNext.length < 4 && i !== qIndex && e && e.id !== entry.id) upNext.push({ e, i });
+    });
+    const queueHTML = upNext.length ? `
+      <div class="np-queue">
+        <span class="np-queue-head">${icon('music', { size: 11 })}Up next</span>
+        ${upNext.map(({ e, i }) => `
+          <button class="np-q-item" data-act="jump" data-jump="${i}" title="${esc(e.name)}">
+            <span class="np-q-no">${i + 1}</span>
+            <span class="np-q-name">${esc(NS.util.trimExt(e.name))}</span>
+            <span class="np-q-time">${e.meta && e.meta.duration ? fmt(e.meta.duration) : (e.ext || '').toUpperCase()}</span>
+          </button>`).join('')}
+      </div>` : '';
+
+    return `<div class="np np-deck np-audio${opts.floating ? ' floating' : ''}" data-player="audio" data-key="${key}">
+      <div class="np-deck-head">
+        <div class="np-art" style="--seed:${seed}">${art}
+          <span class="np-art-ring"></span>
+          <button class="np-art-play" data-act="toggle" aria-label="Play or pause">${icon('play', { size: 18 })}</button>
+        </div>
+        <div class="np-deck-col">
+          <span class="np-deck-tag">${icon('music', { size: 11 })}Deck</span>
+          <div class="np-now">
+            <b>${esc(NS.util.trimExt(entry.name))}</b>
+            <small>${esc(m.artist ? (m.artist + (m.album ? ' · ' + m.album : '')) : (entry.root || NS.util.parentFolder(entry) || 'Local file'))}${m.artist ? '' : ` · ${esc((entry.ext || '').toUpperCase())}`}</small>
+          </div>
+          <canvas class="np-spectrum" data-spectrum></canvas>
+          <div class="np-track big" data-act="seek" role="slider" aria-label="Seek" tabindex="0">
+            <div class="np-buffer" data-buffer></div>
+            <div class="np-fill" data-fill></div>
+            <div class="np-knob" data-knob></div>
+          </div>
+          <div class="np-times"><b data-cur>0:00</b><span data-dur>${fmt(m.duration || 0)}</span></div>
+          <div class="np-bar np-transport">
+            <button class="np-btn" data-act="prev" title="Previous track">${icon('skipBack', { size: 15 })}</button>
+            <button class="np-btn np-play" data-act="toggle" title="Play / pause">${icon('play', { size: 17 })}</button>
+            <button class="np-btn" data-act="next" title="Next track">${icon('skipFwd', { size: 15 })}</button>
+            <span class="np-spacer"></span>
+            <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
+            <button class="np-btn" data-act="loop" title="Repeat">${icon('repeat', { size: 15 })}</button>
+            <button class="np-btn" data-act="mute" title="Mute">${icon('volume', { size: 15 })}</button>
+            <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+          </div>
+        </div>
       </div>
-      <div class="np-now">
-        <b>${esc(NS.util.trimExt(entry.name))}</b>
-        <small>${esc(m.artist ? (m.artist + (m.album ? ' · ' + m.album : '')) : (entry.root || NS.util.parentFolder(entry) || 'Local file'))}${m.artist ? '' : ` · ${esc((entry.ext || '').toUpperCase())}`}</small>
-      </div>
-      <div class="np-track big" data-act="seek" role="slider" aria-label="Seek" tabindex="0">
-        <div class="np-buffer" data-buffer></div>
-        <div class="np-fill" data-fill></div>
-        <div class="np-knob" data-knob></div>
-      </div>
-      <div class="np-times"><b data-cur>0:00</b><span data-dur>${fmt(m.duration || 0)}</span></div>
-      <canvas class="np-spectrum" data-spectrum></canvas>
-      <div class="np-bar np-transport">
-        <button class="np-btn" data-act="prev" title="Previous track">${icon('skipBack', { size: 15 })}</button>
-        <button class="np-btn np-play" data-act="toggle" title="Play / pause">${icon('play', { size: 17 })}</button>
-        <button class="np-btn" data-act="next" title="Next track">${icon('skipFwd', { size: 15 })}</button>
-        <span class="np-spacer"></span>
-        <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
-        <button class="np-btn" data-act="loop" title="Repeat">${icon('repeat', { size: 15 })}</button>
-        <button class="np-btn" data-act="mute" title="Mute">${icon('volume', { size: 15 })}</button>
-        <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
-      </div>
+      ${queueHTML}
       ${m.sampleRate ? `<div class="np-foot"><span class="np-rate">${esc(m.sampleRate)}</span><span class="np-format">${esc((entry.ext || '').toUpperCase())} · ${esc(fmtBytesShort(entry.size))}</span></div>` : ''}
       ${src ? `<audio data-media src="${esc(src)}" preload="metadata"></audio>`
         : `<audio data-media preload="none"></audio><div class="np-hint">${icon('info', { size: 12 })} No stored audio for this sample — index a real folder to play it.</div>`}
@@ -221,8 +255,8 @@
 
   /* Fullscreen that actually works: request on the player shell so the
      controls come with the picture, fall back to the stage, then to a CSS
-     "theater" mode when the Fullscreen API is unavailable (iframes, some
-     Linux webviews). Keeps the icon in sync either way. */
+     "theater" mode when the Fullscreen API is unavailable (iframes and
+     embedded webviews). Keeps the icon in sync either way. */
   function toggleFullscreen(root) {
     const shell = root.querySelector('.np-stage') || root;
     const lb = root.closest('.lightbox');
@@ -474,8 +508,25 @@
         if (s.opts && s.opts.onPrev) s.opts.onPrev();
       } else if (name === 'next') {
         if (s.opts && s.opts.onNext) s.opts.onNext();
+      } else if (name === 'jump') {
+        const i = Number(act.dataset.jump);
+        if (s.opts && s.opts.onJump) s.opts.onJump(i);
       }
     });
+
+    // Cinema gestures: click the picture to play/pause, double-click for
+    // fullscreen — but never when the pointer is on a control.
+    const picture = root.querySelector('.np-video');
+    if (picture) {
+      picture.addEventListener('click', (ev) => {
+        if (ev.target.closest('[data-act], .np-track, button, a')) return;
+        toggle();
+      });
+      picture.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('[data-act], .np-track, button, a')) return;
+        if (kind === 'video') toggleFullscreen(root);
+      });
+    }
 
     root.addEventListener('input', (ev) => {
       if (ev.target.dataset.act === 'vol' && media) {

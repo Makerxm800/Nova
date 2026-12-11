@@ -232,7 +232,6 @@
       ['Focus search', ['/']],
       ['Command palette', ['⌘', 'K']],
       ['Clear search', ['esc']],
-      ['Next suggestion', ['↓']],
     ] },
     { group: 'Results', items: [
       ['Move selection', ['↑', '↓']],
@@ -241,12 +240,11 @@
       ['Star file', ['S']],
       ['Copy path', ['⌘', 'C']],
       ['Reveal in folder', ['⌘', '↵']],
+      ['Delete file', ['del']],
     ] },
     { group: 'Views', items: [
       ['List / grid', ['⌘', '1']],
-      ['Starred', ['⌘', '2']],
-      ['Recent', ['⌘', '3']],
-      ['Library', ['⌘', '4']],
+      ['Library', ['⌘', '2']],
       ['Toggle theme', ['⌘', '⇧', 'L']],
     ] },
     { group: 'Library', items: [
@@ -314,8 +312,6 @@
       });
     };
     bindSwitch('#setMotion', 'reducedMotion');
-    bindSwitch('#setSmart', 'smart');
-    bindSwitch('#setFuzzy', 'fuzzy');
     bindSwitch('#setHidden', 'showHidden');
     bindSwitch('#setHistory', 'rememberHistory');
 
@@ -370,7 +366,7 @@
     $$('#setTheme .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === s.theme));
     $$('#setAccent button').forEach((b) => b.classList.toggle('active', b.dataset.accent === s.accent));
     $$('#setDensity .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.densityVal === s.density));
-    const map = { '#setMotion': 'reducedMotion', '#setSmart': 'smart', '#setFuzzy': 'fuzzy', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory' };
+    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory' };
     for (const [sel, key] of Object.entries(map)) {
       const input = $(sel);
       if (input) input.checked = !!s[key];
@@ -415,7 +411,7 @@
     assign('#tbMark', star);
     const railHome = $('#railHome');
     if (railHome) railHome.innerHTML = star;
-    ['#heroStar', '#dropMark', '#aboutMark', '#askMark'].forEach((sel) => assign(sel, star));
+    ['#heroStar', '#dropMark', '#aboutMark'].forEach((sel) => assign(sel, star));
     const favicon = document.querySelector('link[rel="icon"]');
     if (favicon) favicon.href = 'assets/icon.svg';
 

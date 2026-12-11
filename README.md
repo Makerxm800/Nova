@@ -2,7 +2,7 @@
 
 **Find anything. Before you finish typing.**
 
-Nova Search is a private, local-first file search for Windows, macOS and Linux. One
+Nova Search is a private, local-first file search for Windows and macOS. One
 field looks across **every file on the drives you index** — photos, music, video,
 documents, code, PDFs, archives, fonts, models, disk images and the rest — and answers
 in milliseconds. Nothing is uploaded. There is no account, no server, no telemetry
@@ -15,8 +15,8 @@ and **no sample data**: what you see is your machine.
 
 | Platform | Installer |
 |---|---|
-| **Windows** (x64) | [Nova-Search-Setup-2.0.0-beta.3.exe](https://github.com/Makerxm800/Nova/releases/download/v2.0.0-beta.3/Nova-Search-Setup-2.0.0-beta.3.exe) |
-| **macOS** (Intel + Apple Silicon) | [Nova-Search-2.0.0-beta.3-universal.dmg](https://github.com/Makerxm800/Nova/releases/download/v2.0.0-beta.3/Nova-Search-2.0.0-beta.3-universal.dmg) |
+| **Windows** (x64) | [Nova-Search-Setup-2.0.0-beta.4.exe](https://github.com/Makerxm800/Nova/releases/download/v2.0.0-beta.4/Nova-Search-Setup-2.0.0-beta.4.exe) |
+| **macOS** (Intel + Apple Silicon) | [Nova-Search-2.0.0-beta.4-universal.dmg](https://github.com/Makerxm800/Nova/releases/download/v2.0.0-beta.4/Nova-Search-2.0.0-beta.4-universal.dmg) |
 | **Anything** | `Nova Search.html` from this repo — no install at all |
 
 These builds are unsigned, so Windows SmartScreen will ask you to confirm and macOS
@@ -41,7 +41,6 @@ runs — then index a folder and search your real files.
 |---|---|
 | Windows | `Open Nova Search.bat` |
 | macOS | `Open Nova Search.command` |
-| Linux | `open-nova-search.sh` |
 
 Rebuild the single file after changing `public/`:
 
@@ -49,14 +48,14 @@ Rebuild the single file after changing `public/`:
 node scripts/build-standalone.js
 ```
 
-It prints the final size and rewrites `Nova Search.html` plus the three launchers.
+It prints the final size and rewrites `Nova Search.html` plus the two launchers.
 
 ### What gets indexed
 
 Nothing ships with the app. On first launch Nova shows a single action:
 
-- **Desktop build** — **Index this PC** walks every drive letter on Windows, `/` plus
-  `/Volumes/*` on macOS, and the fixed mounts in `/proc/mounts` on Linux. Up to
+- **Desktop build** — **Index this PC** walks every drive letter on Windows and
+  `/` plus `/Volumes/*` on macOS. Up to
   240,000 files, then it refreshes quietly on later launches. No folder picking.
 - **Browser build** — **Index a folder** uses the File System Access API. Grant a
   folder once and Nova remembers the handle, rescanning it in the background next
@@ -78,20 +77,18 @@ the hero jump straight to photos, music, videos, big files or this week's change
 
 ## Why it feels different
 
-- **Instant, explainable ranking.** Results are scored in tiers — exact name, prefix,
-  word start, substring, then fuzzy — and boosted by freshness, favourites and
-  shallow folders. No black box.
+- **Instant, plain-text search.** Type what you are looking for and results update
+  as you type — prefix, word and substring matches across names, folders, tags and
+  formats. Newest first by default, one click to sort by name or size, and every
+  search answers in under a millisecond.
 - **Every format gets a real preview.** Images and video render in place, audio gets a
   live waveform card, PDFs embed, Markdown and code are rendered and syntax-highlighted,
   spreadsheets become tables, fonts show a specimen, archives list their contents, and
   everything else gets an honest metadata card.
-- **Search language that stays out of the way.** Type words, or refine with
-  `kind:`, `ext:`, `in:`, `tag:`, `size:`, `after:`, `is:starred` — with quotes and
-  negation. Filters appear as removable chips, never as mystery syntax errors.
-- **Smart language.** Write *"big videos from iceland edited last week"* and Nova
-  turns it into `size:>100mb kind:video after:week` while keeping your own words.
-  It only adds filters when they actually help, and you can switch interpretation
-  off with one click.
+- **No query language.** There is nothing to learn — no operators, no syntax, no
+  smart interpretation. The search box only ever contains what you typed; hero chips,
+  format chips, the scope rail and the filter sheet do the rest, and each one shows
+  up as a chip you can clear.
 - **Calm, modern interface.** A drifting aurora, orbit rings, spring micro-motion,
   a command palette, a full keyboard map and a preview rail that never steals focus.
 - **Private by construction.** Indexing, matching and previews all happen on this
@@ -105,27 +102,22 @@ the hero jump straight to photos, music, videos, big files or this week's change
 
 ### Players
 
-Video gets a real transport: scrub bar with buffered-range display, play/pause,
-volume, playback speed (0.5×–2×), picture-in-picture, fullscreen and open-in-lightbox.
-Audio gets an artwork card with a **live spectrum analyser**, waveform seek bar,
-speed, repeat, mute, and a queue that walks the other audio in your results with
-prev/next.
+Two players that are deliberately different:
+
+- **Video — the cinema stage.** A black, letterboxed frame: title strip on top,
+  a pulsing play disc in the middle, and a transport that rises from the bottom
+  edge on hover — scrub bar with buffered ranges, play/pause, volume, speed
+  (0.5×–2×), picture-in-picture, fullscreen and open-in-lightbox. Click the
+  picture to play or pause, double-click for fullscreen.
+- **Music — the deck.** A turntable platter with spinning artwork, a **live
+  spectrum analyser**, chunky prev/play/next transport and an **Up next** queue
+  under the deck — click any track to jump to it. Repeat, speed and volume sit
+  on the transport bar.
 
 Both players decode whatever your browser can decode — MP4/MOV/WebM video,
 MP3/WAV/FLAC/OGG/M4A/AAC audio — and when a codec genuinely can't play (some MKV,
 WMV or HEVC), the card says so and offers the native-app escape hatch instead of
 failing silently.
-
-### The players
-
-Video gets a real transport: scrub bar with buffered ranges, play/pause, volume,
-speed from 0.5x to 2x, picture-in-picture, fullscreen and open-in-lightbox. Audio
-gets an artwork card with a **live spectrum analyser**, a waveform seek bar, speed,
-repeat, mute, and a queue that walks the other audio in your results with prev/next.
-
-Both play whatever the browser can decode - MP4/MOV/WebM video, MP3/WAV/FLAC/OGG/
-M4A/AAC audio. When a codec genuinely cannot play (some MKV, WMV or HEVC), the card
-says so and offers the native-player escape hatch instead of failing silently.
 
 ### Desktop app (native indexing)
 
@@ -137,9 +129,9 @@ npm start
 ```
 
 Press **Index this PC** once and Nova enumerates every mounted drive itself — A: through
-Z: on Windows, `/` and `/Volumes/*` on macOS, the fixed mounts from `/proc/mounts` on
-Linux — then searches all of it. You can also scope it to a single folder with
-`⌘O` / `Ctrl O`. Reveal, open and copy-path all go through the real OS.
+Z: on Windows and `/` plus `/Volumes/*` on macOS — then searches all of it. You can also
+scope it to a single folder with `⌘O` / `Ctrl O`. Reveal, open and copy-path all go
+through the real OS.
 
 > **Beta note:** drive enumeration and the native whole-PC scan live in
 > `electron/main.cjs` and ship with the desktop build, but were developed and
@@ -151,7 +143,6 @@ Build installers:
 ```sh
 npm run dist:win    # Windows x64 NSIS installer
 npm run dist:mac    # macOS DMG (build on macOS)
-npm run dist:linux  # AppImage
 ```
 
 ### Browser edition (no install)
@@ -173,8 +164,8 @@ The browser edition starts empty, like the desktop build. Use **Index a folder**
 | **Real code highlighting** in the preview rail | **Markdown rendered** with checklists and tables |
 | ![Grid view](docs/screens/06-grid-images.jpg) | ![Audio preview](docs/screens/07-preview-audio.jpg) |
 | **Grid or list**, with artwork and badges | **Audio** gets a live spectrum, waveform scrubber and a real queue |
-| ![Ask Nova](docs/screens/09-ask.jpg) | ![Library](docs/screens/08-library.jpg) |
-| **Ask Nova** turns sentences into filters | **Library** maps roots, folders and formats |
+| ![Filters](docs/screens/17-filters.jpg) | ![Library](docs/screens/08-library.jpg) |
+| **Filters** — size, dates and flags as chips | **Library** maps roots, folders and formats |
 | ![Command palette](docs/screens/04-palette.jpg) | ![Dark and light](docs/screens/10-light.jpg) |
 | **Command palette** for everything | **Light theme** that keeps the same calm |
 | ![Video player on a real file](docs/screens/23-video-real.jpg) | ![Music player on a real file](docs/screens/24-music-real.jpg) |
@@ -203,36 +194,36 @@ the files an "everything" search is really used for:
 | **Fonts** | `ttf`, `otf`, `woff`, `woff2`, `eot` |
 | **Archives** | `zip`, `rar`, `7z`, `tar`, `gz`, `xz`, `zst`, `deb`, `rpm`, `jar`, `apk` |
 
-Filter them with a single click in the scope rail, or with `kind:model`, `kind:disk`,
-`kind:data` and friends.
+Filter them with a single click in the scope rail or on a format chip.
 
 ---
 
-## Search syntax
+## How search works
 
-| Token | Meaning | Example |
+There is no search syntax — the box takes plain words, and everything else is a
+control you can click:
+
+| Control | What it does | Example |
 |---|---|---|
-| plain words | tiered fuzzy match on name, folder, tags, format | `aurora` |
-| `kind:` `type:` `format:` | format family | `kind:video`, `kind:image` |
-| `ext:` | exact extension | `ext:psd` |
-| `in:` `folder:` `path:` | folder name or path fragment | `in:Tickets` |
-| `tag:` | tag | `tag:wallpaper` |
-| `is:` `star:` | `starred`, `pinned`, `recent`, `thumb` | `is:starred` |
-| `size:` | size comparison | `size:>100mb`, `size:<1kb` |
-| `after:` `before:` | dates or relatives | `after:week`, `before:2026-10-01` |
-| `-word` | exclude | `-draft` |
-| `"two words"` | keep words together | `"brand guidelines"` |
+| plain words | match names, folders, tags and formats as you type | `invoice 2024` |
+| hero chips | photos, music, videos, big files, this week's changes | click **Big files** |
+| format strip | narrow to one format family, toggle to clear | click **PDF** |
+| scope rail | Everything, Pictures, Music, Documents, Media, Code, Archives | click **Music** |
+| filter sheet (`⌘F`) | size ranges, dates, starred/pinned, hidden files | over 100 MB |
+| sort control | newest, oldest, name, largest, smallest | newest first |
 
-If a query dead-ends, Nova rescues typos with loose character matching instead of
-showing an empty screen — and tells you when it did.
+Matching is literal and predictable: `kind:pdf` looks for a file actually named
+"kind:pdf", not an operator. Matches are highlighted in the results so you can see
+exactly where your words hit, and the counter under the search box tells you how
+many files matched and how long it took.
 
 ---
 
 ## Keyboard
 
-`/` focus search · `⌘K` command palette · `⇧⌘K` Ask Nova · `↑ ↓` move ·
+`/` focus search · `⌘K` command palette · `↑ ↓` move ·
 `↵` open preview · `space` peek fullscreen · `S` star · `⌘C` copy path ·
-`⌘1` list/grid · `⌘2` starred · `⌘3` recent · `⌘4` library ·
+`Del` delete file · `⌘1` list/grid · `⌘2` library ·
 `⌘F` filters · `⌘O` index folder · `⌘,` settings · `esc` close.
 
 ---
@@ -247,8 +238,8 @@ public/
   css/style.css   the whole visual system (tokens, glass, motion)
   js/core.js      utilities, icon set, file-format registry
   js/store.js     local persistence: settings, roots, tags, pins, history
-  js/search.js    tiered fuzzy matcher, query language, facets, suggestions
-  js/player.js    video transport + music player (spectrum, queue, seeking)
+  js/search.js    plain matcher: tokens, filters, sorts, highlighting
+  js/player.js    cinema video transport + music deck (spectrum, queue, seeking)
   js/bootstrap.js first run: index this PC, remember folders, engine capability
   js/preview.js   format renderers + lightbox
   js/ui.js        toasts, popovers, sheets, command palette chrome

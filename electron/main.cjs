@@ -124,25 +124,6 @@ async function listDrives() {
       return out;
     }
   } catch {}
-  try {
-    if (process.platform === 'linux') {
-      const mounts = await fs.readFile('/proc/mounts', 'utf8');
-      const seen = new Set();
-      for (const line of mounts.split('\n')) {
-        const [dev, mount, type] = line.split(' ');
-        if (!mount || !dev) continue;
-        // Keep the real filesystems, drop the kernel's bookkeeping mounts.
-        if (!/^(ext[234]|xfs|btrfs|zfs|f2fs|ntfs|ntfs3|exfat|vfat|hfsplus|apfs|fuseblk|fuse\..*)$/.test(type || '')) continue;
-        if (dev === 'tmpfs' || dev === 'none') continue;
-        if (seen.has(mount)) continue;
-        // System dirs, snap packages and container overlays are not the user's data.
-        if (/^\/(dev|sys|proc|run|snap|boot)(\/|$)/.test(mount)) continue;
-        if (/^\/(var\/lib\/docker|var\/lib\/containers|tmp)(\/|$)/.test(mount)) continue;
-        seen.add(mount);
-      }
-      if (seen.size) return [...seen];
-    }
-  } catch {}
   return [os.homedir()];
 }
 
@@ -360,6 +341,16 @@ app.whenReady().then(() => {
     const { clipboard } = require('electron');
     clipboard.writeText(String(target));
     return { ok: true };
+  });
+
+  // Safe delete: the OS trash (Recycle Bin / Trash) instead of a hard unlink.
+  ipcMain.handle('nova:trash', async (_evt, target) => {
+    try {
+      await shell.trashItem(String(target));
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: String(err && err.message ? err.message : err) };
+    }
   });
 
   ipcMain.on('nova:win', (evt, action) => {

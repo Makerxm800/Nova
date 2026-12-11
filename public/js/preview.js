@@ -206,7 +206,10 @@
     return NS.player.audioMarkup(entry, key, {
       onPrev: () => queueStep(-1),
       onNext: () => queueStep(1),
+      onJump: (i) => queueJump(i),
       onOpen: () => openLightbox(entry),
+      queueList: queue,
+      queueIndex: queueIndex,
     });
   }
 
@@ -233,13 +236,19 @@
     }
   }
   function queueStep(dir) {
+    if (queue.length < 2) { NS.ui.toast('No other playable audio in these results', 'info', 'music'); return; }
+    if (queueIndex < 0) queueIndex = 0;
+    queueJump((queueIndex + dir + queue.length) % queue.length);
+  }
+
+  /* Jump to an absolute queue position (the deck's "Up next" list). */
+  function queueJump(i) {
+    if (i < 0 || i >= queue.length) return;
     // Resolve the live host every time: the preview re-renders on hydration,
     // so a cached node reference can be detached by the time the user clicks.
     const liveWrap = document.querySelector('#pvMedia .pv-media-wrap.is-audio') || (audioHost && audioHost.wrap);
     if (!liveWrap) return;
-    if (queue.length < 2) { NS.ui.toast('No other playable audio in these results', 'info', 'music'); return; }
-    if (queueIndex < 0) queueIndex = 0;
-    queueIndex = (queueIndex + dir + queue.length) % queue.length;
+    queueIndex = i;
     const next = queue[queueIndex];
     audioHost = { wrap: liveWrap, entry: next };
     mountAudioInto(liveWrap, next, { autoplay: true, force: true });
@@ -260,13 +269,17 @@
       wrap.innerHTML = NS.player.audioMarkup(entry, key, {
         onPrev: () => queueStep(-1),
         onNext: () => queueStep(1),
+        onJump: (i) => queueJump(i),
         onOpen: () => openLightbox(entry),
+        queueList: queue,
+        queueIndex: queueIndex,
       });
     }
     const host = wrap.querySelector('[data-player="audio"]');
     const player = NS.player.mount(host, entry, {
       onPrev: () => queueStep(-1),
       onNext: () => queueStep(1),
+      onJump: (i) => queueJump(i),
       onOpen: () => openLightbox(entry),
     });
     audioHost = { wrap, entry };
@@ -440,8 +453,9 @@
     const d = describe(entry.name);
     container._novaCtx = ctx;
     container.style.setProperty('--kc', d.color);
-    container.innerHTML = mediaHTML(entry);
+    // Queue first: the deck markup renders "Up next" from it.
     setQueue(ctx.queue, entry);
+    container.innerHTML = mediaHTML(entry);
     wireMedia(container, entry);
 
     if (ctx.meta) ctx.meta.innerHTML = metaRows(entry);
@@ -658,6 +672,25 @@
     refreshMeta: (entry) => {
       const meta = document.querySelector('#pvMeta');
       if (meta) meta.innerHTML = metaRows(entry);
+      // The header follows too — a queue jump changes the track on screen.
+      const name = document.querySelector('#pvName');
+      if (name) name.textContent = entry.name;
+      const path = document.querySelector('#pvPath');
+      if (path) {
+        path.textContent = entry.path || entry.dir + '/' + entry.name;
+        path.title = 'Click to copy path';
+      }
+      const kind = document.querySelector('#pvKind');
+      if (kind) {
+        const d = describe(entry.name);
+        kind.style.setProperty('--kc', d.color);
+        kind.innerHTML = `${icon(d.icon, { size: 12 })}<span>${esc(d.label)}</span>`;
+      }
+      const star = document.querySelector('#pvStar');
+      if (star) {
+        star.classList.toggle('on', !!entry.starred);
+        star.title = entry.starred ? 'Starred' : 'Star';
+      }
     },
     openLightbox, closeLightbox, bindLightbox,
     highlightCode, mdToHtml, parseCSV, stopAudio,

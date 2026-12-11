@@ -151,20 +151,12 @@ const macLauncher = `#!/bin/bash
 DIR="$(cd "$(dirname "$0")" && pwd)"
 open "$DIR/Nova Search.html"
 `;
-const shLauncher = `#!/bin/sh
-# Nova Search — opens the single-file app. No install, no npm, no server.
-DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
-if command -v xdg-open >/dev/null 2>&1; then xdg-open "$DIR/Nova Search.html"
-elif command -v open >/dev/null 2>&1; then open "$DIR/Nova Search.html"
-else echo "Open this file in your browser: $DIR/Nova Search.html"; fi
-`;
 fs.writeFileSync(path.join(root, 'Open Nova Search.bat'), winLauncher);
 fs.writeFileSync(path.join(root, 'Open Nova Search.command'), macLauncher, { mode: 0o755 });
-fs.writeFileSync(path.join(root, 'open-nova-search.sh'), shLauncher, { mode: 0o755 });
+fs.rmSync(path.join(root, 'open-nova-search.sh'), { force: true });
 
 /* ------------------------------ write ----------------------------------- */
 fs.writeFileSync(out, html);
 const kb = (n) => `${(n / 1024).toFixed(0)} KB`;
 console.log(`Nova Search.html  ${kb(Buffer.byteLength(html))}  (inline assets ${kb(assetBytes)}, css ${kb(css.length)}, js ${kb(js.length)})`);
-console.log('launchers: Open Nova Search.bat · Open Nova Search.command · open-nova-search.sh');
-console.log(`open it with: xdg-open "${out}"`);
+console.log('launchers: Open Nova Search.bat · Open Nova Search.command');
