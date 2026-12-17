@@ -31,11 +31,17 @@ const TYPES = {
 };
 
 const server = http.createServer((req, res) => {
-  const url = decodeURIComponent((req.url || '/').split('?')[0]);
+  let url;
+  try {
+    url = decodeURIComponent((req.url || '/').split('?')[0]);
+  } catch {
+    res.writeHead(400);
+    return res.end('Bad request');
+  }
   let rel = url === '/' ? '/dev/' : url;
   if (rel.endsWith('/')) rel += 'index.html';
-  const file = path.join(ROOT, rel);
-  if (!file.startsWith(ROOT)) {
+  const file = path.resolve(ROOT, '.' + (rel.startsWith('/') ? rel : '/' + rel));
+  if (file !== ROOT && !file.startsWith(ROOT + path.sep)) {
     res.writeHead(403);
     return res.end('Forbidden');
   }

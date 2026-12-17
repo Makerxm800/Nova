@@ -1,10 +1,12 @@
-name: Build Nova Search installers
+name: Build Nova Search installers (Tauri v2)
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+
 permissions:
   contents: write
+
 jobs:
   build:
     name: Build ${{ matrix.platform }} installer
@@ -14,41 +16,53 @@ jobs:
         include:
           - platform: Windows
             os: windows-latest
-            command: npm run dist:win
+            args: --bundles nsis
           - platform: macOS
             os: macos-latest
-            command: npm run dist:mac -- --universal
+            args: --target universal-apple-darwin --bundles dmg
+          - platform: Linux
+            os: ubuntu-22.04
+            args: --bundles appimage,deb
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-      - run: npm ci
-      - run: ${{ matrix.command }}
-      - uses: actions/upload-artifact@v4
+
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          name: nova-${{ matrix.platform }}
-          path: dist/*
-          if-no-files-found: error
-          retention-days: 7
-  release:
-    if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      # The notes file lives in the repo, so it has to be checked out or
-      # body_path silently resolves to nothing and the release body ships empty.
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+          targets: ${{ matrix.platform == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: swatinem/rust-cache@v2
         with:
-          path: release-assets
-          merge-multiple: true
-      - name: Publish installers
-        uses: softprops/action-gh-release@v2
+          workspaces: src-tauri -> target
+
+      - name: Install Linux dependencies
+        if: matrix.os == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf
+
+      - name: Install JS tooling
+        run: npm install
+
+      - name: Generate Tauri icons from source icon
+        run: npx tauri icon public/assets/icon-512.png
+
+      - name: Check JS & rebuild standalone HTML
+        run: |
+          npm run check
+          npm run build:standalone
+
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          name: Nova Search 2.0.0 Beta 4
-          body_path: docs/release-notes.md
+          tagName: ${{ github.ref_name }}
+          releaseName: Nova Search ${{ github.ref_name }}
+          releaseBody: See docs/release-notes.md for details.
+          releaseDraft: false
           prerelease: true
-          files: release-assets/*
+          args: ${{ matrix.args }}

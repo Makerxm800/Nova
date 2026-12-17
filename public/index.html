@@ -33,17 +33,6 @@
     </div>
     <div class="tb-right">
       <span class="tb-privacy" id="tbPrivacy"></span>
-      <div class="win-ctrls">
-        <button class="win-btn" data-win="min" aria-label="Minimise" title="Minimise">
-          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M0 5h10"/></svg>
-        </button>
-        <button class="win-btn" data-win="max" aria-label="Maximise" title="Maximise">
-          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg>
-        </button>
-        <button class="win-btn danger" data-win="close" aria-label="Close" title="Close">
-          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg>
-        </button>
-      </div>
     </div>
   </header>
 
@@ -130,7 +119,7 @@
             <div class="results-tools">
               <div class="seg" id="scopeSeg" hidden></div>
               <button class="tool-btn" id="btnFilters"><span data-icon="filter"></span><span>Filters</span><i class="fcount" id="filterCount" hidden></i></button>
-              <button class="tool-btn iconable" id="btnSort"><span data-icon="sort"></span><span id="sortLabel">Relevance</span></button>
+              <button class="tool-btn iconable" id="btnSort"><span data-icon="sort"></span><span id="sortLabel">Newest first</span></button>
               <div class="seg" role="group" aria-label="View">
                 <button class="seg-btn active" data-layout="list" title="List view"><span data-icon="list"></span></button>
                 <button class="seg-btn" data-layout="grid" title="Grid view"><span data-icon="grid"></span></button>
@@ -347,7 +336,7 @@
       <section class="set-group">
         <h3>Storage &amp; privacy</h3>
         <div class="storage-meter">
-          <div class="meter-head"><span>Illustrative library size</span><b id="storageSize">—</b></div>
+          <div class="meter-head"><span>Indexed library size</span><b id="storageSize">—</b></div>
           <div class="meter"><i id="storageFill"></i></div>
           <small id="storageText">Local metadata only — no file contents leave this device.</small>
         </div>
@@ -365,7 +354,7 @@
       </section>
     </div>
     <footer class="sheet-foot">
-      <span>Nova Search <b id="versionTag">2.0.0</b></span>
+      <span>Nova Search <b id="versionTag">2.0.0-beta.4</b></span>
       <button class="ghost-btn small" id="btnAbout">About &amp; credits</button>
     </footer>
   </div>
@@ -383,7 +372,7 @@
     </header>
     <div class="about-body">
       <div class="about-mark" id="aboutMark"></div>
-      <p>Version <b id="aboutVersion">2.0.0</b> · a local-first universal search for Windows and macOS.</p>
+      <p>Version <b id="aboutVersion">2.0.0-beta.4</b> · a fast, native File Explorer alternative and file inspector built with Tauri v2 (Rust).</p>
       <ul>
         <li><b>Search</b> — plain, instant matching across file names and folder paths as you type.</li>
         <li><b>Preview</b> — images, video, audio, PDF, text, code, spreadsheets, fonts, archives and design files.</li>
@@ -439,7 +428,8 @@
 <!-- ── shortcuts & boot ─────────────────────────────────────────── -->
 <input type="file" id="fileInput" multiple hidden>
 <input type="file" id="folderInput" webkitdirectory multiple hidden>
-<script src="js/core.js"></script>
+<script src="js/tauri-bridge.js"></script>
+  <script src="js/core.js"></script>
 <script src="js/store.js"></script>
 <script src="js/search.js"></script>
 <script src="js/player.js"></script>

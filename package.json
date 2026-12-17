@@ -1,66 +1,21 @@
 {
   "name": "nova-search",
   "version": "2.0.0-beta.4",
-  "description": "Nova Search — a private, on-device file search with real video and music players for Windows and macOS",
-  "main": "electron/main.cjs",
+  "description": "Nova Search — a private, on-device file search with real video and music players, powered by Tauri v2 (Rust + native WebView)",
   "author": "Nova",
   "license": "MIT",
   "scripts": {
-    "start": "electron .",
     "dev": "node scripts/dev-server.cjs",
-    "dist": "electron-builder --publish never",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
-    "dist:mac": "electron-builder --mac dmg --publish never"
+    "tauri": "tauri",
+    "dev:desktop": "tauri dev",
+    "build:desktop": "tauri build",
+    "build:win": "tauri build --target x86_64-pc-windows-msvc --bundles nsis",
+    "build:mac": "tauri build --target universal-apple-darwin --bundles dmg",
+    "build:linux": "tauri build --bundles appimage,deb",
+    "build:standalone": "node scripts/build-standalone.js",
+    "check": "node --check public/js/tauri-bridge.js && node --check public/js/core.js && node --check public/js/store.js && node --check public/js/search.js && node --check public/js/player.js && node --check public/js/bootstrap.js && node --check public/js/preview.js && node --check public/js/ui.js && node --check public/js/app.js && node --check scripts/build-standalone.js && node --check scripts/dev-server.cjs"
   },
   "devDependencies": {
-    "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
-  },
-  "build": {
-    "appId": "com.nova.search",
-    "productName": "Nova Search",
-    "directories": {
-      "buildResources": "build"
-    },
-    "files": [
-      "electron/**/*",
-      "public/**/*",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "public/assets/icon-512.png",
-      "artifactName": "Nova-Search-Setup-${version}.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Nova Search"
-    },
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "universal"
-          ]
-        }
-      ],
-      "icon": "public/assets/icon-512.png",
-      "category": "public.app-category.utilities",
-      "artifactName": "Nova-Search-${version}-${arch}.${ext}",
-      "darkModeSupport": true
-    },
-    "artifactName": "Nova-Search-${version}-${os}-${arch}.${ext}"
+    "@tauri-apps/cli": "^2.1.0"
   }
 }

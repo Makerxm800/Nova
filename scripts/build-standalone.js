@@ -75,7 +75,7 @@ let html = read(path.join(pub, 'index.html'));
 html = html.replace(/<link rel="stylesheet" href="css\/style\.css">/, () => `<style>\n${css}\n</style>`);
 html = html.replace(/<link rel="preload"[^>]*>\s*/g, '');
 html = html.replace(/<link rel="icon"[^>]*>/, () => `<link rel="icon" href="${assetMap['assets/icon.svg']}">`);
-html = html.replace(/<script src="js\/[a-z]+\.js"><\/script>\s*/g, '');
+html = html.replace(/<script src="js\/[a-z-]+\.js"><\/script>\s*/g, '');
 html = html.replace('</body>', () => `<script>\n${js}\n</script>\n</body>`);
 
 /* --------------------------- runtime shim ------------------------------- */
@@ -102,20 +102,22 @@ const shim = `
     document.querySelectorAll('link[href]').forEach((n) => patchEl(n, 'href'));
   });
   const origCreate = document.createElement.bind(document);
-  const ATTRS = ['src', 'href', 'style'];
+  const SRC_PROTOS = {
+    img: HTMLImageElement.prototype,
+    source: HTMLSourceElement.prototype,
+    video: HTMLMediaElement.prototype,
+    audio: HTMLMediaElement.prototype,
+  };
   document.createElement = function (tag, ...rest) {
     const el = origCreate(tag, ...rest);
-    if (tag === 'img' || tag === 'video' || tag === 'audio' || tag === 'source' || tag === 'a') {
-      const proto = el;
-      if (tag === 'img' || tag === 'video' || tag === 'audio' || tag === 'source') {
-        const desc = Object.getOwnPropertyDescriptor(HTMLMediaElement.prototype, 'src') ||
-          Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, 'src');
-        if (desc && desc.set) Object.defineProperty(el, 'src', {
-          get() { return desc.get.call(el); },
-          set(v) { desc.set.call(el, window.__novaAsset(v)); },
-          configurable: true,
-        });
-      }
+    const proto = SRC_PROTOS[String(tag).toLowerCase()];
+    if (proto) {
+      const desc = Object.getOwnPropertyDescriptor(proto, 'src');
+      if (desc && desc.set) Object.defineProperty(el, 'src', {
+        get() { return desc.get.call(el); },
+        set(v) { desc.set.call(el, window.__novaAsset(v)); },
+        configurable: true,
+      });
     }
     return el;
   };
@@ -125,19 +127,6 @@ const shim = `
 
 // Place the shim before the app scripts but after markup exists enough to patch.
 html = html.replace('</head>', () => `${shim}\n</head>`);
-
-/* ------------------------- asset-aware data model ----------------------- */
-// The store seeds demo entries with relative asset paths; swap them at seed
-// time so markdown/HTML string templates keep working untouched.
-const storePatch = `
-<script>
-/* Nova standalone shim — nothing to remap now that the library is real files
-   from this machine. Kept so older builds of the app still boot. */
-</script>
-`;
-
-// Runs after app.js, before the closing body.
-html = html.replace('</body>', () => `${storePatch}\n</body>`);
 
 /* --------------------------- launcher scripts --------------------------- */
 // The single HTML file is the app. These tiny companions just make it
@@ -153,7 +142,6 @@ open "$DIR/Nova Search.html"
 `;
 fs.writeFileSync(path.join(root, 'Open Nova Search.bat'), winLauncher);
 fs.writeFileSync(path.join(root, 'Open Nova Search.command'), macLauncher, { mode: 0o755 });
-fs.rmSync(path.join(root, 'open-nova-search.sh'), { force: true });
 
 /* ------------------------------ write ----------------------------------- */
 fs.writeFileSync(out, html);

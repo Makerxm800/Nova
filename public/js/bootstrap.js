@@ -5,7 +5,7 @@
    Nova is not a demo: it indexes the computer it runs on. This module owns
    that contract —
 
-     • in the Electron shell, the main process walks the drives itself and
+     • in the Tauri v2 desktop app, the Rust backend walks the drives itself and
        streams results back, so there is nothing to click;
      • in a browser, the File System Access API can only hand over a folder
        after a user gesture, so Nova asks once, remembers the handle, and
