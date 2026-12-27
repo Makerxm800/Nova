@@ -97,6 +97,7 @@ jobs:
           ASSET_ARCH: ${{ matrix.asset_arch }}
         run: |
           set -euo pipefail
+          VERSION="$(node -p "require('./package.json').version")"
           mkdir -p release-assets
           if [ -n "$RUST_TARGET" ]; then
             REL="src-tauri/target/$RUST_TARGET/release"
@@ -107,7 +108,7 @@ jobs:
             windows-*)
               setup_src="$(find "$REL/bundle/nsis" -maxdepth 1 -name '*.exe' | head -n 1)"
               test -n "$setup_src"
-              cp "$setup_src" "release-assets/Nova-Search-2.0.0-windows-$ASSET_ARCH-setup.exe"
+              cp "$setup_src" "release-assets/Nova-Search-$VERSION-windows-$ASSET_ARCH-setup.exe"
               # Portable: the built app exe itself (never the NSIS installer).
               # Cargo package name is expected to be nova-search, but glob for
               # any non-installer exe so a rename does not break packaging.
@@ -115,20 +116,20 @@ jobs:
               test -n "$exe_src"
               mkdir -p portable
               cp "$exe_src" "portable/Nova Search.exe"
-              powershell -NoProfile -Command "Compress-Archive -Path 'portable/Nova Search.exe' -DestinationPath 'release-assets/Nova-Search-2.0.0-windows-$ASSET_ARCH-portable.zip' -Force"
+              powershell -NoProfile -Command "Compress-Archive -Path 'portable/Nova Search.exe' -DestinationPath 'release-assets/Nova-Search-$VERSION-windows-$ASSET_ARCH-portable.zip' -Force"
               ;;
             macos-*)
               dmg_src="$(find "$REL/bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
               test -n "$dmg_src"
-              cp "$dmg_src" "release-assets/Nova-Search-2.0.0-macos-$ASSET_ARCH.dmg"
+              cp "$dmg_src" "release-assets/Nova-Search-$VERSION-macos-$ASSET_ARCH.dmg"
               ;;
             linux-*)
               appimage_src="$(find "$REL/bundle/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
               deb_src="$(find "$REL/bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
               test -n "$appimage_src"
               test -n "$deb_src"
-              cp "$appimage_src" "release-assets/Nova-Search-2.0.0-linux-x64.AppImage"
-              cp "$deb_src" "release-assets/Nova-Search-2.0.0-linux-x64.deb"
+              cp "$appimage_src" "release-assets/Nova-Search-$VERSION-linux-x64.AppImage"
+              cp "$deb_src" "release-assets/Nova-Search-$VERSION-linux-x64.deb"
               ;;
             *)
               echo "Unknown matrix id: $MATRIX_ID" >&2
@@ -156,41 +157,47 @@ jobs:
     steps:
       # Checked out so body_path can read docs/release-notes.md.
       - uses: actions/checkout@v7
+      - name: Read version
+        id: ver
+        shell: bash
+        run: echo "version=$(node -p "require('./package.json').version")" >> "$GITHUB_OUTPUT"
       - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
       - name: Verify all release assets are present
         shell: bash
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
         run: |
           set -euo pipefail
           for f in \
-            Nova-Search-2.0.0-windows-x64-setup.exe \
-            Nova-Search-2.0.0-windows-x64-portable.zip \
-            Nova-Search-2.0.0-windows-x86-setup.exe \
-            Nova-Search-2.0.0-windows-x86-portable.zip \
-            Nova-Search-2.0.0-macos-arm64.dmg \
-            Nova-Search-2.0.0-macos-x64.dmg \
-            Nova-Search-2.0.0-linux-x64.AppImage \
-            Nova-Search-2.0.0-linux-x64.deb; do
+            Nova-Search-$VERSION-windows-x64-setup.exe \
+            Nova-Search-$VERSION-windows-x64-portable.zip \
+            Nova-Search-$VERSION-windows-x86-setup.exe \
+            Nova-Search-$VERSION-windows-x86-portable.zip \
+            Nova-Search-$VERSION-macos-arm64.dmg \
+            Nova-Search-$VERSION-macos-x64.dmg \
+            Nova-Search-$VERSION-linux-x64.AppImage \
+            Nova-Search-$VERSION-linux-x64.deb; do
             test -s "release-assets/$f" || { echo "Missing asset: $f" >&2; exit 1; }
           done
           ls -lh release-assets
-      - name: Publish Nova Search 2.0.0
+      - name: Publish Nova Search ${{ steps.ver.outputs.version }}
         uses: softprops/action-gh-release@v3
         with:
-          name: Nova Search 2.0.0
+          name: Nova Search ${{ steps.ver.outputs.version }}
           tag_name: ${{ github.ref_name }}
           body_path: docs/release-notes.md
           generate_release_notes: false
           prerelease: false
           fail_on_unmatched_files: true
           files: |
-            release-assets/Nova-Search-2.0.0-windows-x64-setup.exe
-            release-assets/Nova-Search-2.0.0-windows-x64-portable.zip
-            release-assets/Nova-Search-2.0.0-windows-x86-setup.exe
-            release-assets/Nova-Search-2.0.0-windows-x86-portable.zip
-            release-assets/Nova-Search-2.0.0-macos-arm64.dmg
-            release-assets/Nova-Search-2.0.0-macos-x64.dmg
-            release-assets/Nova-Search-2.0.0-linux-x64.AppImage
-            release-assets/Nova-Search-2.0.0-linux-x64.deb
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-windows-x64-setup.exe
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-windows-x64-portable.zip
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-windows-x86-setup.exe
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-windows-x86-portable.zip
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-macos-arm64.dmg
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-macos-x64.dmg
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-linux-x64.AppImage
+            release-assets/Nova-Search-${{ steps.ver.outputs.version }}-linux-x64.deb
