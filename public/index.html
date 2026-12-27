@@ -65,7 +65,7 @@
         <button class="rub small" id="btnTheme" aria-label="Toggle theme">
           <span class="rub-ic" data-icon="sun"></span><span class="rub-tip">Theme</span>
         </button>
-        <button class="rub small" id="btnSettings" aria-label="Settings">
+        <button class="rub small gear-btn" id="btnSettings" aria-label="Settings" title="Settings">
           <span class="rub-ic" data-icon="settings"></span><span class="rub-tip">Settings <kbd>⌘,</kbd></span>
         </button>
         <button class="rub small" id="btnHelp" aria-label="Keyboard shortcuts">
@@ -94,9 +94,19 @@
           <input id="query" type="text" placeholder="Search every file, folder and format…"
                  autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Search files" />
           <div class="field-right">
+            <div class="search-toggles" role="group" aria-label="Search options">
+              <button class="stoggle" id="tgRegex" title="Regular expression search" aria-pressed="false">.*</button>
+              <button class="stoggle" id="tgCase" title="Match case" aria-pressed="false">Aa</button>
+              <button class="stoggle" id="tgWhole" title="Whole word only" aria-pressed="false">\b</button>
+              <button class="stoggle" id="tgPath" title="Match path as well as name" aria-pressed="true"><span data-icon="folder"></span></button>
+            </div>
+            <button class="clear-btn" id="btnSyntax" aria-label="Search syntax help" title="Search syntax"><span data-icon="syntax"></span></button>
+            <button class="clear-btn" id="btnBookmarks" aria-label="Saved searches" title="Saved searches"><span data-icon="bookmark"></span></button>
             <button class="clear-btn" id="btnClear" aria-label="Clear search" hidden><span data-icon="close"></span></button>
           </div>
         </div>
+        <div class="filter-bar" id="filterBar" role="tablist" aria-label="Filter by type"></div>
+        <div class="syntax-hint" id="syntaxHint" hidden></div>
         <div class="under-field" id="underField"></div>
       </div>
 
@@ -143,10 +153,10 @@
 
           <div class="list-columns" id="listColumns">
             <button class="col col-name" data-sort="name">Name <i data-icon="chevronDown"></i></button>
-            <span class="col col-loc">Location</span>
-            <button class="col col-kind" data-sort="kind">Format</button>
-            <button class="col col-size" data-sort="size">Size</button>
-            <button class="col col-date" data-sort="date">Modified</button>
+            <button class="col col-loc" data-sort="path">Path <i data-icon="chevronDown"></i></button>
+            <button class="col col-kind" data-sort="kind">Format <i data-icon="chevronDown"></i></button>
+            <button class="col col-size" data-sort="size">Size <i data-icon="chevronDown"></i></button>
+            <button class="col col-date" data-sort="date">Modified <i data-icon="chevronDown"></i></button>
             <span class="col col-actions"></span>
           </div>
 
@@ -186,11 +196,20 @@
 
       </div>
 
+      <footer class="status-bar" id="statusBar">
+        <span class="sb-item sb-index"><i class="pulse" id="sbPulse"></i><b id="sbCount">0 indexed</b></span>
+        <span class="sb-item" id="sbRoots"></span>
+        <span class="sb-item" id="sbScan"></span>
+        <span class="sb-item" id="sbWatch"></span>
+        <button class="sb-btn" id="btnPauseIndex" title="Pause / resume indexing"><span data-icon="pause"></span><span id="pauseLabel">Pause</span></button>
+        <span class="sb-spacer"></span>
+        <span class="sb-item sb-results" id="sbResults"></span>
+      </footer>
       <footer class="hints" id="hints">
         <div class="hint-group">
           <span class="hint"><kbd>↑</kbd><kbd>↓</kbd> navigate</span>
           <span class="hint"><kbd>↵</kbd> open</span>
-          <span class="hint"><kbd>space</kbd> peek</span>
+          <span class="hint"><kbd>space</kbd> preview</span>
           <span class="hint"><kbd>⌘K</kbd> commands</span>
         </div>
         <div class="hint-right">
@@ -311,7 +330,7 @@
           <div class="seg" id="setTheme">
             <button class="seg-btn" data-theme-val="dark"><span data-icon="moon"></span>Dark</button>
             <button class="seg-btn" data-theme-val="light"><span data-icon="sun"></span>Light</button>
-            <button class="seg-btn" data-theme-val="system"><span data-icon="monitor"></span>System</button>
+            <button class="seg-btn" data-theme-val="system"><span data-icon="monitor"></span>Device</button>
           </div>
         </div>
         <div class="set-row"><div><b>Accent</b><small>Colour of the signal.</small></div>
@@ -327,6 +346,13 @@
           <div class="seg" id="setDensity">
             <button class="seg-btn" data-density-val="cozy">Cozy</button>
             <button class="seg-btn" data-density-val="compact">Compact</button>
+          </div>
+        </div>
+        <div class="set-row"><div><b>Text size</b><small>Interface text scale.</small></div>
+          <div class="seg" id="setTextSize">
+            <button class="seg-btn" data-textsize-val="small">Small</button>
+            <button class="seg-btn" data-textsize-val="normal">Normal</button>
+            <button class="seg-btn" data-textsize-val="large">Large</button>
           </div>
         </div>
         <label class="set-row"><div><b>Reduced motion</b><small>Calm every animation down.</small></div>
@@ -347,7 +373,7 @@
       <section class="set-group">
         <h3>Storage &amp; privacy</h3>
         <div class="storage-meter">
-          <div class="meter-head"><span>Illustrative library size</span><b id="storageSize">—</b></div>
+          <div class="meter-head"><span>Indexed library size</span><b id="storageSize">—</b></div>
           <div class="meter"><i id="storageFill"></i></div>
           <small id="storageText">Local metadata only — no file contents leave this device.</small>
         </div>
@@ -358,6 +384,40 @@
         <p class="privacy-note"><span data-icon="shield"></span> Nova has no account, no server and no telemetry. Indexing, matching and previews all happen on this machine.</p>
       </section>
 
+      <section class="set-group" id="indexGroup">
+        <h3>Index</h3>
+        <p class="set-note" id="indexStatusLine">Index status…</p>
+        <div class="set-actions">
+          <button class="ghost-btn" id="btnIndexPc"><span data-icon="drive"></span>Index this PC</button>
+          <button class="ghost-btn" id="btnRescan"><span data-icon="refresh"></span>Rescan</button>
+          <button class="ghost-btn" id="btnPauseResume"><span data-icon="pause"></span><span id="pauseResumeLabel">Pause indexing</span></button>
+        </div>
+        <label class="set-row"><div><b>Include hidden files</b><small>Dotfiles and hidden folders in the index.</small></div>
+          <span class="switch"><input type="checkbox" id="setIncludeHidden"><i></i></span>
+        </label>
+        <label class="set-row"><div><b>Include system files</b><small>Operating-system folders (off by default).</small></div>
+          <span class="switch"><input type="checkbox" id="setIncludeSystem"><i></i></span>
+        </label>
+        <div class="set-field">
+          <label for="excludedFolders">Excluded folders <small>one per line — junk, temp and cache folders can be listed here</small></label>
+          <textarea id="excludedFolders" rows="3" spellcheck="false" placeholder="C:\\Windows\\Temp&#10;node_modules&#10;.cache"></textarea>
+        </div>
+        <div class="set-field">
+          <label for="excludedExtensions">Excluded extensions <small>comma separated</small></label>
+          <textarea id="excludedExtensions" rows="1" spellcheck="false" placeholder="tmp, log, cache"></textarea>
+        </div>
+        <div class="set-actions">
+          <button class="ghost-btn primary" id="btnApplyIndexOptions">Apply index options</button>
+        </div>
+      </section>
+
+      <section class="set-group" id="updateGroup">
+        <h3>Updates</h3>
+        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.0</span></b><small id="updateStatus">Check GitHub for a newer release. Nova never installs anything by itself.</small></div>
+          <button class="ghost-btn" id="btnCheckUpdate"><span data-icon="refresh"></span>Check for updates</button>
+        </div>
+      </section>
+
       <section class="set-group" id="rootsGroup">
         <h3>Indexed locations</h3>
         <div class="root-list" id="settingsRoots"></div>
@@ -365,7 +425,7 @@
       </section>
     </div>
     <footer class="sheet-foot">
-      <span>Nova Search <b id="versionTag">2.0.0</b></span>
+      <span>Nova Search <b id="versionTag">2.0.0</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
       <button class="ghost-btn small" id="btnAbout">About &amp; credits</button>
     </footer>
   </div>
@@ -385,10 +445,11 @@
       <div class="about-mark" id="aboutMark"></div>
       <p>Version <b id="aboutVersion">2.0.0</b> · a local-first universal search for Windows and macOS.</p>
       <ul>
-        <li><b>Search</b> — plain, instant matching across file names and folder paths as you type.</li>
+        <li><b>Search</b> — instant matching with operators: ext: size: dm: path: file: folder: regex:, wildcards, NOT and OR.</li>
         <li><b>Preview</b> — images, video, audio, PDF, text, code, spreadsheets, fonts, archives and design files.</li>
         <li><b>Privacy</b> — no server, no account, no telemetry. Metadata is stored in this profile only.</li>
       </ul>
+      <div class="set-actions"><button class="ghost-btn" id="btnAboutUpdate"><span data-icon="refresh"></span>Check for updates</button><span class="about-update" id="aboutUpdateStatus"></span></div>
       <p class="about-credit">Typefaces: Space Grotesk, Inter and JetBrains Mono, used under the SIL Open Font License.</p>
     </div>
     <footer class="sheet-foot"><span>Built for people with too many files.</span><button class="ghost-btn small" data-close-overlay="aboutOverlay">Done</button></footer>
@@ -430,6 +491,49 @@
   <div class="pop-list" id="sortList"></div>
 </div>
 
+<!-- ── syntax help popover ──────────────────────────────────────── -->
+<div class="popover wide" id="syntaxPop" hidden>
+  <header><b>Search syntax</b><button class="icon-btn tiny" id="syntaxClose"><span data-icon="close"></span></button></header>
+  <div class="syntax-list" id="syntaxList"></div>
+  <div class="syntax-examples" id="syntaxExamples"></div>
+</div>
+
+<!-- ── bookmarks popover ────────────────────────────────────────── -->
+<div class="popover wide" id="bookmarksPop" hidden>
+  <header><b>Saved searches</b><button class="icon-btn tiny" id="bookmarksClose"><span data-icon="close"></span></button></header>
+  <div class="bm-save">
+    <input id="bookmarkName" placeholder="Name this search…" autocomplete="off" spellcheck="false">
+    <button class="ghost-btn small primary" id="btnSaveBookmark">Save current</button>
+  </div>
+  <div class="bm-list" id="bookmarkList"></div>
+  <div class="bm-history-head">Recent searches</div>
+  <div class="bm-list" id="historyList"></div>
+</div>
+
+<!-- ── rename dialog ────────────────────────────────────────────── -->
+<div class="overlay" id="renameOverlay" hidden>
+  <div class="sheet rename-sheet" role="dialog" aria-modal="true" aria-label="Rename">
+    <header class="sheet-head"><div><p class="kicker">Rename</p><h2 id="renameTitle">Rename file</h2></div>
+      <button class="icon-btn sheet-close" data-close-overlay="renameOverlay"><span data-icon="close"></span></button></header>
+    <div class="rename-body">
+      <input id="renameInput" autocomplete="off" spellcheck="false" aria-label="New name">
+      <p class="set-note" id="renameNote"></p>
+    </div>
+    <footer class="sheet-foot"><button class="ghost-btn small" data-close-overlay="renameOverlay">Cancel</button>
+      <button class="ghost-btn small primary" id="btnRenameConfirm">Rename</button></footer>
+  </div>
+</div>
+
+<!-- ── properties dialog ────────────────────────────────────────── -->
+<div class="overlay" id="propsOverlay" hidden>
+  <div class="sheet props-sheet" role="dialog" aria-modal="true" aria-label="Properties">
+    <header class="sheet-head"><div><p class="kicker">Properties</p><h2 id="propsTitle">File</h2></div>
+      <button class="icon-btn sheet-close" data-close-overlay="propsOverlay"><span data-icon="close"></span></button></header>
+    <div class="props-body" id="propsBody"></div>
+    <footer class="sheet-foot"><span id="propsFoot"></span><button class="ghost-btn small" data-close-overlay="propsOverlay">Done</button></footer>
+  </div>
+</div>
+
 <!-- ── context menu ─────────────────────────────────────────────── -->
 <div class="ctx" id="ctxMenu" hidden></div>
 
@@ -439,6 +543,7 @@
 <!-- ── shortcuts & boot ─────────────────────────────────────────── -->
 <input type="file" id="fileInput" multiple hidden>
 <input type="file" id="folderInput" webkitdirectory multiple hidden>
+<script src="js/tauri-bridge.js"></script>
 <script src="js/core.js"></script>
 <script src="js/store.js"></script>
 <script src="js/search.js"></script>
