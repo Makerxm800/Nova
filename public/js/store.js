@@ -95,6 +95,10 @@
         layout: 'list',
         reducedMotion: false,
         rememberHistory: true,
+        // What Nova indexes: 'all' drives | 'folders' (scanPaths only) |
+        // null = never chosen (first run asks; never auto-scan a whole PC).
+        scanScope: null,
+        scanPaths: [],
         searchToggles: { regex: false, caseSensitive: false, wholeWord: false, matchPath: true },
       },
       indexOptions: {
@@ -141,6 +145,15 @@
       parsed.indexOptions = { ...fresh.indexOptions, ...(parsed.indexOptions || {}) };
       parsed.lastScan = parsed.lastScan || 0;
       parsed.settings.searchToggles = { ...fresh.settings.searchToggles, ...(parsed.settings.searchToggles || {}) };
+      // Scan scope migration: pre-scope installs have no stored choice.
+      // Keep null here — bootstrap resolves it once it knows whether a
+      // persistent index exists (existing index => 'all' on desktop).
+      if (parsed.settings.scanScope !== 'all' && parsed.settings.scanScope !== 'folders') {
+        parsed.settings.scanScope = null;
+      }
+      parsed.settings.scanPaths = Array.isArray(parsed.settings.scanPaths)
+        ? [...new Set(parsed.settings.scanPaths.filter((p) => typeof p === 'string' && p.trim()))]
+        : [];
       return parsed;
     } catch {
       return defaults();
@@ -149,7 +162,8 @@
 
   const state = load();
 
-  /* Wipe every indexed entry and root, keeping preferences. */
+  /* Wipe every indexed entry and root, keeping preferences (including the
+     scan-scope choice — clearing the index is not un-choosing folders). */
   function clearAll() {
     state.entries = [];
     state.roots = {};
@@ -180,8 +194,14 @@
     });
   }
   function saveEntriesIDB() {
+    // Desktop: the Rust side owns the persistent index (load_index). Mirroring
+    // 500k+ entries into IndexedDB on every watcher burst was pure lag/GC —
+    // a whole-index structured clone seconds after every change.
+    if (window.nova && window.nova.isDesktop) return;
     clearTimeout(idbTimer);
-    idbTimer = setTimeout(() => { idbPut('files', 'index', persistableEntries()); }, 600);
+    // Browser mirror: coalesce hard. Persisting is O(index); doing it 600ms
+    // after every batch/event made indexing fight itself.
+    idbTimer = setTimeout(() => { idbPut('files', 'index', persistableEntries()); }, 4000);
   }
   async function loadEntriesIDB() {
     const saved = await idbGet('files', 'index');
@@ -261,9 +281,9 @@
     state.entries = state.entries.filter((e) => !set.has(e.id));
   }
 
-  function upsertEntries(entries) {
+  function upsertEntries(entries, opts = {}) {
     if (NS.search && NS.search.mergeEntries) {
-      return NS.search.mergeEntries(state.entries, entries, (name) => NS.describe(name).kind);
+      return NS.search.mergeEntries(state.entries, entries, (name) => NS.describe(name).kind, opts);
     }
     const byPath = new Map(state.entries.map((e) => [e.path, e]));
     for (const e of entries) {
@@ -276,8 +296,22 @@
 
   /* ---------------------------- manual entries ---------------------------- */
 
+  /* id -> entry, rebuilt only when the index version/length changes.
+     Star/tag/pin used to linear-scan a whole-PC index per click. */
+  let idCache = null;
+  let idCacheKey = '';
+  function entryById(id) {
+    const key = `${indexVersion}|${state.entries.length}`;
+    if (!idCache || idCacheKey !== key) {
+      idCache = new Map();
+      for (const e of state.entries) if (e.id) idCache.set(e.id, e);
+      idCacheKey = key;
+    }
+    return idCache.get(id) || null;
+  }
+
   function toggleStar(id) {
-    const entry = state.entries.find((e) => e.id === id);
+    const entry = entryById(id);
     if (!entry) return false;
     entry.starred = !entry.starred;
     persist();
@@ -285,14 +319,14 @@
   }
 
   function addTag(id, tag) {
-    const entry = state.entries.find((e) => e.id === id);
+    const entry = entryById(id);
     if (!entry) return;
     entry.tags = Array.from(new Set([...(entry.tags || []), tag]));
     persist();
   }
 
   function removeTag(id, tag) {
-    const entry = state.entries.find((e) => e.id === id);
+    const entry = entryById(id);
     if (!entry) return;
     entry.tags = (entry.tags || []).filter((t) => t !== tag);
     persist();
@@ -301,9 +335,8 @@
   function togglePin(id) {
     const has = state.pins.includes(id);
     state.pins = has ? state.pins.filter((p) => p !== id) : [id, ...state.pins];
-    state.entries.forEach((e) => {
-      if (e.id === id) e.pinned = !has;
-    });
+    const pinnedEntry = entryById(id);
+    if (pinnedEntry) pinnedEntry.pinned = !has;
     persist();
     return !has;
   }
@@ -353,13 +386,32 @@
     persist();
   }
 
+  /* Persist the scan-scope choice: {scanScope:'all'|'folders'|null, scanPaths:[]}. */
+  function setScanScope(scope, paths) {
+    state.settings.scanScope = scope === 'all' || scope === 'folders' ? scope : null;
+    if (Array.isArray(paths)) {
+      state.settings.scanPaths = NS.search && NS.search.addScanPaths
+        ? NS.search.addScanPaths([], paths)
+        : [...new Set(paths.filter(Boolean))];
+    }
+    persist(true);
+    return { scanScope: state.settings.scanScope, scanPaths: state.settings.scanPaths };
+  }
+
   function setSettings(patch) {
     state.settings = { ...state.settings, ...patch };
     persist();
     return state.settings;
   }
 
+  let indexVersion = 0;
+  let folderCache = null;
+  let folderCacheVersion = -1;
+  /* The app calls this whenever entries change (ingest/watcher/prune) so
+     O(index) summaries recompute once per change, not once per render. */
+  function noteIndexChanged() { indexVersion++; }
   function folderSummary() {
+    if (folderCache && folderCacheVersion === indexVersion) return folderCache;
     const folders = new Map();
     for (const e of state.entries) {
       if (!e.dir) continue;
@@ -371,6 +423,8 @@
       rec.kinds.set(e.kind, (rec.kinds.get(e.kind) || 0) + 1);
       folders.set(key, rec);
     }
+    folderCache = folders;
+    folderCacheVersion = indexVersion;
     return folders;
   }
 
@@ -378,7 +432,8 @@
     state, persist, load, clearAll, seedEntries,
     snapshotId, getRoot, addRoot, removeRoot, nativeEntries, removeEntries, upsertEntries,
     toggleStar, addTag, removeTag, togglePin, touchRecent, recordRun, loadEntriesIDB,
-    logSearch, clearHistory, deleteHistory, addSaved, removeSaved, setSettings,
+    logSearch, clearHistory, deleteHistory, addSaved, removeSaved, setSettings, setScanScope,
+    noteIndexChanged, get indexVersion() { return indexVersion; },
     folderSummary,
     idb: { put: idbPut, get: idbGet, del: idbDel, clear: idbClear },
   };

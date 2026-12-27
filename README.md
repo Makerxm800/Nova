@@ -41,11 +41,11 @@ telemetry, no uploading your file list anywhere.
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | `Nova-Search-2.0.0-windows-x64-setup.exe` or `Nova-Search-2.0.0-windows-x64-portable.zip` |
-| Windows x86 | `Nova-Search-2.0.0-windows-x86-setup.exe` or `Nova-Search-2.0.0-windows-x86-portable.zip` |
-| macOS (Apple silicon) | `Nova-Search-2.0.0-macos-arm64.dmg` |
-| macOS (Intel) | `Nova-Search-2.0.0-macos-x64.dmg` |
-| Linux x64 | `Nova-Search-2.0.0-linux-x64.AppImage` or `Nova-Search-2.0.0-linux-x64.deb` |
+| Windows x64 | `Nova-Search-2.0.1-windows-x64-setup.exe` or `Nova-Search-2.0.1-windows-x64-portable.zip` |
+| Windows x86 | `Nova-Search-2.0.1-windows-x86-setup.exe` or `Nova-Search-2.0.1-windows-x86-portable.zip` |
+| macOS (Apple silicon) | `Nova-Search-2.0.1-macos-arm64.dmg` |
+| macOS (Intel) | `Nova-Search-2.0.1-macos-x64.dmg` |
+| Linux x64 | `Nova-Search-2.0.1-linux-x64.AppImage` or `Nova-Search-2.0.1-linux-x64.deb` |
 
 Downloads are small — the Windows setup is expected to be roughly 3–6 MB.
 The portable ZIP needs no install: unzip and run `Nova Search.exe`.

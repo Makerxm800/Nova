@@ -258,76 +258,165 @@
   }
 
   /* ---------------------------- entry fields ------------------------------ */
+  /* Precomputed once per entry identity and cached in a WeakMap: the folded
+     (lowercase, accent-stripped) name + path. Slim on purpose — at 500k-2M
+     entries every duplicated string is real RAM/GC pressure. Raw name/dir
+     are read off the entry itself; folded dir is derived from folded path
+     only when a path: term actually needs it. */
   const folded = new WeakMap();
   function fields(entry) {
     let f = folded.get(entry);
     // Entries mutate (rename, watcher update): re-fold when identity changes.
-    if (f && f._name === entry.name && f._path === entry.path && f._dir === entry.dir) return f;
+    if (f && f._name === entry.name && f._path === entry.path) return f;
     const name = entry.name || '';
     const dir = entry.dir || '';
     const path = entry.path || (dir ? dir + '/' + name : name);
     f = {
-      _name: entry.name, _path: entry.path, _dir: entry.dir,
-      name, dir, path,
-      nName: normalize(name), nDir: normalize(dir), nPath: normalize(path),
+      _name: entry.name, _path: entry.path,
+      nName: normalize(name), nPath: normalize(path),
       ext: String(entry.ext != null ? entry.ext : (name.includes('.') ? name.split('.').pop() : '')).toLowerCase(),
       isDir: !!(entry.isDir || entry.kind === 'folder'),
     };
     folded.set(entry, f);
     return f;
   }
-
-  /* ---------------------------- term matching ----------------------------- */
-  function wordRegex(value, toggles, force) {
-    const cs = (force && force.caseSensitive) || toggles.caseSensitive;
-    const ww = (force && force.wholeWord) || toggles.wholeWord;
-    const hasWild = /[*?]/.test(value);
-    if (!hasWild && !ww) return null;
-    let pattern = '';
-    for (const ch of value) {
-      if (ch === '*') pattern += '.*';
-      else if (ch === '?') pattern += '.';
-      else pattern += escRe(cs ? ch : normalize(ch));
+  function foldedDir(entry, F) {
+    if (F.nDir !== undefined) return F.nDir;
+    const dir = entry.dir || '';
+    // Fast path: path is dir + sep + name, so folded dir is a prefix slice.
+    if (dir && entry.path && entry.path.length > dir.length) {
+      F.nDir = F.nPath.slice(0, Math.max(0, F.nPath.length - F.nName.length - 1));
+    } else {
+      F.nDir = normalize(dir);
     }
-    if (ww) pattern = `(?<![\\p{L}\\p{N}_])${pattern}(?![\\p{L}\\p{N}_])`;
-    try { return new RegExp(pattern, cs ? 'gu' : 'giu'); } catch { return null; }
+    return F.nDir;
   }
 
-  /** Match one text term against one haystack; returns match spans or null. */
-  function matchText(term, rawHay, foldedHay, toggles) {
-    const cs = (term.force && term.force.caseSensitive) || toggles.caseSensitive;
+  /* ---------------------------- term matching ----------------------------- */
+  /* Terms are COMPILED ONCE per query (needle folded, regex built, ext set),
+     never per entry. The old code rebuilt a RegExp + re-folded the needle
+     for every one of 500k entries on every keystroke — a wildcard query
+     measured 12.5s. Matching during the scan is boolean-only; highlight
+     spans are computed lazily for the ~30 rendered rows (highlightIndices). */
+  function compileTerm(term, toggles) {
+    const cs = !!((term.force && term.force.caseSensitive) || toggles.caseSensitive);
+    const ww = !!((term.force && term.force.wholeWord) || toggles.wholeWord);
+    const mp = !!((term.force && term.force.matchPath) || toggles.matchPath);
+    const c = { type: term.type, negated: !!term.negated, value: term.value, cs, ww, mp, re: null, needle: null, extSet: null };
+    if (term.type === 'ext') { c.extSet = new Set(term.value); return c; }
+    if (term.type === 'size' || term.type === 'date') return c;
     if (term.type === 'regex') {
-      let re;
-      try { re = new RegExp(term.value, cs ? 'g' : 'gi'); } catch { return null; }
+      try { c.re = new RegExp(term.value, cs ? 'g' : 'gi'); } catch { c.re = null; c.invalid = true; }
+      return c;
+    }
+    // word / phrase / path / file / folder: plain text, maybe wildcard/ww.
+    const value = term.value || '';
+    const foldedValue = cs ? value : normalize(value);
+    const hasWild = /[*?]/.test(value);
+    if (hasWild && !ww && !value.includes('?')) {
+      // Segment matcher (split on *): indexOf scans only. A unicode-flag
+      // RegExp per entry made '*.mp4' the slowest query in the app.
+      // Nova wildcards are unanchored (rep* matches 'Annual Report'), so
+      // segments simply have to appear in order — no start/end anchoring.
+      c.segments = foldedValue.split('*');
+    } else if (hasWild || ww) {
+      if (!hasWild && ww) {
+        c.needle = foldedValue; // whole-word checked around indexOf hits
+      } else {
+        let pattern = '';
+        for (const ch of value) {
+          if (ch === '*') pattern += '.*';
+          else if (ch === '?') pattern += '.';
+          else pattern += escRe(cs ? ch : normalize(ch));
+        }
+        if (ww) pattern = `(?<![\p{L}\p{N}_])${pattern}(?![\p{L}\p{N}_])`;
+        try { c.re = new RegExp(pattern, cs ? 'gu' : 'giu'); } catch { c.re = null; }
+        if (!c.re) c.needle = foldedValue;
+      }
+    } else {
+      c.needle = foldedValue;
+    }
+    return c;
+  }
+  function compileParsed(parsed) {
+    return {
+      empty: parsed.empty,
+      toggles: parsed.toggles,
+      groups: parsed.groups.map((g) => g.map((t) => compileTerm(t, parsed.toggles))),
+    };
+  }
+
+  const WORD_CHAR = /[\p{L}\p{N}_]/u;
+  /** Boolean text match (scan path — no span allocation). */
+  function textMatches(c, rawHay, foldedHay) {
+    const hay = c.cs || c.type === 'regex' ? rawHay : foldedHay;
+    if (c.segments) {
+      const segs = c.segments;
+      let pos = 0;
+      for (let i = 0; i < segs.length; i++) {
+        const seg = segs[i];
+        if (!seg) continue;
+        const at = hay.indexOf(seg, pos);
+        if (at === -1) return false;
+        pos = at + seg.length;
+      }
+      return true;
+    }
+    if (c.re) {
+      c.re.lastIndex = 0;
+      return c.re.test(hay);
+    }
+    if (!c.needle) return true;
+    if (!c.ww) return hay.indexOf(c.needle) !== -1;
+    let at = hay.indexOf(c.needle);
+    while (at !== -1) {
+      const before = at > 0 ? hay[at - 1] : '';
+      const after = hay[at + c.needle.length] || '';
+      if (!WORD_CHAR.test(before) && !WORD_CHAR.test(after)) return true;
+      at = hay.indexOf(c.needle, at + 1);
+    }
+    return false;
+  }
+  /** Span-collecting match (highlight path — rendered rows only). */
+  function textSpans(c, rawHay, foldedHay) {
+    if (c.segments || (c.ww && c.needle)) {
+      // Highlight path only (~30 rows): build the equivalent regex once.
+      if (!c._spanRe) {
+        const pattern = c.segments
+          ? c.segments.map((seg) => escRe(seg)).join('.*')
+          : `(?<![\p{L}\p{N}_])${escRe(c.needle)}(?![\p{L}\p{N}_])`;
+        try { c._spanRe = new RegExp(pattern, c.cs ? 'gu' : 'giu'); } catch { c._spanRe = null; }
+      }
+      if (c._spanRe) {
+        const hay = c.cs ? rawHay : foldedHay;
+        const spans = [];
+        let m; let guard = 0;
+        c._spanRe.lastIndex = 0;
+        while ((m = c._spanRe.exec(hay)) && guard++ < 64) {
+          if (m[0].length) spans.push([m.index, m.index + m[0].length]);
+          if (c._spanRe.lastIndex === m.index) c._spanRe.lastIndex++;
+        }
+        return spans.length ? spans : null;
+      }
+    }
+    if (c.re) {
+      const hay = c.cs || c.type === 'regex' ? rawHay : foldedHay;
       const spans = [];
-      let m;
-      let guard = 0;
-      while ((m = re.exec(rawHay)) && guard++ < 64) {
+      let m; let guard = 0;
+      c.re.lastIndex = 0;
+      while ((m = c.re.exec(hay)) && guard++ < 64) {
         if (m[0].length) spans.push([m.index, m.index + m[0].length]);
-        if (re.lastIndex === m.index) re.lastIndex++;
+        if (c.re.lastIndex === m.index) c.re.lastIndex++;
       }
       return spans.length ? spans : null;
     }
-    const re = wordRegex(term.value, toggles, term.force);
-    if (re) {
-      const hay = cs ? rawHay : foldedHay;
-      const spans = [];
-      let m;
-      let guard = 0;
-      while ((m = re.exec(hay)) && guard++ < 64) {
-        if (m[0].length) spans.push([m.index, m.index + m[0].length]);
-        if (re.lastIndex === m.index) re.lastIndex++;
-      }
-      return spans.length ? spans : null;
-    }
-    const needle = cs ? term.value : normalize(term.value);
-    const hay = cs ? rawHay : foldedHay;
-    if (!needle) return [];
+    if (!c.needle) return [];
+    const hay = c.cs ? rawHay : foldedHay;
     const spans = [];
-    let at = hay.indexOf(needle);
+    let at = hay.indexOf(c.needle);
     while (at !== -1 && spans.length < 64) {
-      spans.push([at, at + needle.length]);
-      at = hay.indexOf(needle, at + Math.max(1, needle.length));
+      spans.push([at, at + c.needle.length]);
+      at = hay.indexOf(c.needle, at + Math.max(1, c.needle.length));
     }
     return spans.length ? spans : null;
   }
@@ -342,85 +431,104 @@
     }
   }
 
-  /** One term vs one entry. Returns {ok, spans} (spans = name highlights). */
-  function matchTerm(entry, getF, term, toggles) {
+  /** One compiled term vs one entry, boolean only. getF folds lazily so
+      cheap operators (ext/size/date) never pay for string folding. */
+  function termMatches(entry, c) {
     let ok = false;
-    let spans = [];
-    // Cheap operators never pay for string folding over a huge index.
-    if (term.type === 'ext') {
-      const ext = String(entry.ext != null ? entry.ext : '').toLowerCase();
-      ok = !(entry.isDir || entry.kind === 'folder') && term.value.includes(ext);
-      return { ok: term.negated ? !ok : ok, spans: [] };
-    }
-    if (term.type === 'size') {
-      ok = term.value.every((c) => compare(c.op, entry.size || 0, c.value));
-      return { ok: term.negated ? !ok : ok, spans: [] };
-    }
-    if (term.type === 'date') {
-      const t = entry.modified || 0;
-      ok = t >= term.value.after && t <= term.value.before;
-      return { ok: term.negated ? !ok : ok, spans: [] };
-    }
-    const F = getF();
-    switch (term.type) {
-      case 'word':
-      case 'phrase': {
-        const mp = (term.force && term.force.matchPath) || toggles.matchPath;
-        const inName = matchText(term, F.name, F.nName, toggles);
-        if (inName) { ok = true; spans = inName; }
-        else if (mp && matchText(term, F.path, F.nPath, toggles)) ok = true;
+    switch (c.type) {
+      case 'ext': {
+        if (entry.isDir || entry.kind === 'folder') { ok = false; break; }
+        const ext = entry.ext != null ? entry.ext : fields(entry).ext;
+        ok = c.extSet.has(ext) || c.extSet.has(String(ext).toLowerCase());
         break;
       }
-      case 'regex': {
-        const inName = matchText(term, F.name, F.nName, toggles);
-        if (inName) { ok = true; spans = inName; }
-        else if (toggles.matchPath && matchText(term, F.path, F.nPath, toggles)) ok = true;
-        break;
-      }
-      case 'path':
-        ok = !!matchText({ type: 'word', value: term.value }, F.dir || F.path, F.nDir || F.nPath, toggles);
-        break;
-      case 'file':
-        ok = !F.isDir && (!term.value || !!matchText({ type: 'word', value: term.value }, F.name, F.nName, toggles));
-        if (ok && term.value) spans = matchText({ type: 'word', value: term.value }, F.name, F.nName, toggles) || [];
-        break;
-      case 'folder':
-        ok = F.isDir && (!term.value || !!matchText({ type: 'word', value: term.value }, F.name, F.nName, toggles));
-        if (ok && term.value) spans = matchText({ type: 'word', value: term.value }, F.name, F.nName, toggles) || [];
-        break;
-      case 'ext':
-        ok = !F.isDir && term.value.includes(F.ext);
-        break;
       case 'size':
-        ok = term.value.every((c) => compare(c.op, entry.size || 0, c.value));
+        ok = c.value.every((x) => compare(x.op, entry.size || 0, x.value));
         break;
       case 'date': {
         const t = entry.modified || 0;
-        ok = t >= term.value.after && t <= term.value.before;
+        ok = t >= c.value.after && t <= c.value.before;
+        break;
+      }
+      case 'word':
+      case 'phrase': {
+        const F = fields(entry);
+        // Match-path boolean only needs the path haystack: it ends with the
+        // name, so a name match is always a path match. (Highlight spans
+        // still come from the name.) Halves indexOf work per entry.
+        ok = c.mp
+          ? textMatches(c, entry.path || F.nPath, F.nPath)
+          : textMatches(c, entry.name || '', F.nName);
+        break;
+      }
+      case 'regex': {
+        const F = fields(entry);
+        ok = textMatches(c, entry.name || '', F.nName)
+          || (c.mp && textMatches(c, entry.path || '', F.nPath));
+        break;
+      }
+      case 'path': {
+        const F = fields(entry);
+        ok = textMatches(c, entry.dir || entry.path || '', foldedDir(entry, F) || F.nPath);
+        break;
+      }
+      case 'file': {
+        const F = fields(entry);
+        ok = !F.isDir && (!c.value || textMatches(c, entry.name || '', F.nName));
+        break;
+      }
+      case 'folder': {
+        const F = fields(entry);
+        ok = F.isDir && (!c.value || textMatches(c, entry.name || '', F.nName));
         break;
       }
       default:
         ok = false;
     }
-    return { ok: term.negated ? !ok : ok, spans: term.negated ? [] : spans };
+    return c.negated ? !ok : ok;
+  }
+
+  function compiledMatches(entry, compiled) {
+    if (compiled.empty) return true;
+    for (const group of compiled.groups) {
+      let all = true;
+      for (const c of group) {
+        if (!termMatches(entry, c)) { all = false; break; }
+      }
+      if (all) return true;
+    }
+    return false;
+  }
+
+  /** Highlight indices for ONE entry (rendered rows only). */
+  function highlightIndices(entry, parsed) {
+    if (!parsed || parsed.empty) return [];
+    const compiled = parsed._compiled || (parsed._compiled = compileParsed(parsed));
+    const F = fields(entry);
+    for (const group of compiled.groups) {
+      const indices = [];
+      let all = true;
+      for (const c of group) {
+        if (!termMatches(entry, c)) { all = false; break; }
+        if (c.negated) continue;
+        let spans = null;
+        if (c.type === 'word' || c.type === 'phrase' || c.type === 'regex') {
+          spans = textSpans(c, entry.name || '', F.nName);
+        } else if ((c.type === 'file' || c.type === 'folder') && c.value) {
+          spans = textSpans(c, entry.name || '', F.nName);
+        }
+        if (spans) for (const [a, b] of spans) for (let i = a; i < b; i++) indices.push(i);
+      }
+      if (all) return indices;
+    }
+    return [];
   }
 
   /** Full parsed query vs entry. Returns highlight indices or null. */
   function matchParsed(entry, parsed) {
     if (parsed.empty) return [];
-    let F = null;
-    const getF = () => (F || (F = fields(entry)));
-    for (const group of parsed.groups) {
-      const indices = [];
-      let all = true;
-      for (const term of group) {
-        const r = matchTerm(entry, getF, term, parsed.toggles);
-        if (!r.ok) { all = false; break; }
-        for (const [a, b] of r.spans) for (let i = a; i < b; i++) indices.push(i);
-      }
-      if (all) return indices;
-    }
-    return null;
+    const compiled = parsed._compiled || (parsed._compiled = compileParsed(parsed));
+    return compiledMatches(entry, compiled) ? highlightIndices(entry, parsed) : null;
   }
 
   /* ---------------------------- filters ----------------------------------- */
@@ -446,7 +554,10 @@
         if (normalize(entry.dir || entry.path || '').indexOf(dir) === -1) return false;
       }
     }
-    if (opts.showHidden === false && /(^|[\\/])\./.test(entry.name || '')) return false;
+    if (opts.showHidden === false) {
+      const n = entry.name || '';
+      if (n.charCodeAt(0) === 46) return false; // '.'
+    }
     if (opts.recentOnly && !(opts.runCounts && opts.runCounts[entry.path])) return false;
     return true;
   }
@@ -479,17 +590,68 @@
       return (rb.count || 0) - (ra.count || 0) || (rb.last || 0) - (ra.last || 0) || byName(a, b);
     },
   };
+  /* Decorated sort keys: extracted ONCE per matched entry, so the comparator
+     (n·log n calls) touches only primitives — never fields()/WeakMap lookups
+     or run-count object building. dir: -1 = descending primary. */
+  const SORT_KEYS = {
+    name:     { dir: 1,  key: (e) => fields(e).nName },
+    nameDesc: { dir: -1, key: (e) => fields(e).nName },
+    path:     { dir: 1,  key: (e) => fields(e).nPath },
+    pathDesc: { dir: -1, key: (e) => fields(e).nPath },
+    date:     { dir: -1, key: (e) => e.modified || 0 },
+    dateAsc:  { dir: 1,  key: (e) => e.modified || 0 },
+    size:     { dir: -1, key: (e) => e.size || 0 },
+    sizeAsc:  { dir: 1,  key: (e) => e.size || 0 },
+    kind:     { dir: 1,  key: (e) => String(e.kind || '') },
+    kindDesc: { dir: -1, key: (e) => String(e.kind || '') },
+    recent:   { dir: -1, key: (e, o) => runOf(e, o).last || 0, key2: (e, o) => runOf(e, o).count || 0 },
+    runCount: { dir: -1, key: (e, o) => runOf(e, o).count || 0, key2: (e, o) => runOf(e, o).last || 0 },
+  };
+  function hitCompare(a, b, dir) {
+    let c = a._k < b._k ? -1 : a._k > b._k ? 1 : 0;
+    if (c) return c * dir;
+    c = (a._k2 || 0) < (b._k2 || 0) ? -1 : (a._k2 || 0) > (b._k2 || 0) ? 1 : 0;
+    if (c) return c * dir;
+    const an = a._n || (a._n = fields(a.entry).nName);
+    const bn = b._n || (b._n = fields(b.entry).nName);
+    c = an < bn ? -1 : an > bn ? 1 : 0;
+    if (c) return c;
+    return (a._i || 0) - (b._i || 0); // stable: scan order, like a full sort
+  }
 
   /* ---------------------------- engine ------------------------------------ */
+  /* One result row. indices (highlight spans) are computed lazily on first
+     access — only rendered rows ever pay for them, not all 500k matches. */
+  class Hit {
+    constructor(entry, parsed) {
+      this.entry = entry;
+      this._parsed = parsed;
+      this._indices = null;
+      this._k = 0; this._k2 = 0; this._n = ''; this._i = 0;
+    }
+    get indices() {
+      if (this._indices === null) this._indices = highlightIndices(this.entry, this._parsed);
+      return this._indices;
+    }
+    set indices(v) { this._indices = v; }
+  }
+
   /**
-   * Run a query over entries. No caps: every match is returned.
-   * opts: {sort, showHidden, scopeKinds, kindsAny, filters,
-   *        regex, caseSensitive, wholeWord, matchPath, runCounts, recentOnly, now}
+   * Run a query over entries. No result cap by default: every match is
+   * returned, sorted. One pass computes matches + kind facets + total size.
+   * opts: {sort, showHidden, scopeKinds, kindsAny, filters, regex,
+   *        caseSensitive, wholeWord, matchPath, runCounts, recentOnly, now,
+   *        limit, shouldContinue}
+   * limit (top-K): only the first K sorted results are materialised (partial
+   * selection via a bounded heap) while total/facets/totalSize still count
+   * EVERY match — for the hero (top few) and the command palette (top 5),
+   * which never need 500k sorted rows. limit:0 = counts only, no sort.
+   * shouldContinue: checked periodically; returning false aborts with
+   * {cancelled:true} so a stale run can never overwrite a newer one.
    */
   function run(entries, query, opts = {}) {
     const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
     const parsed = parseQuery(query, opts);
-    // Invalid regex patterns: honest hint, term dropped, search still runs.
     for (const group of parsed.groups) {
       for (let i = group.length - 1; i >= 0; i--) {
         if (group[i].type === 'regex') {
@@ -501,32 +663,136 @@
       }
     }
     parsed.empty = parsed.groups.every((g) => !g.length);
-    const sort = opts.sort && SORTS[opts.sort] ? opts.sort : 'date';
+    const compiled = compileParsed(parsed);
+    parsed._compiled = compiled;
+    const sort = opts.sort && SORT_KEYS[opts.sort] ? opts.sort : 'date';
+    const spec = SORT_KEYS[sort];
+    const limit = opts.limit != null ? Math.max(0, opts.limit | 0) : Infinity;
+    const scopeSet = opts.scopeKinds ? new Set(opts.scopeKinds) : null;
+    const kindsSet = opts.kindsAny && opts.kindsAny.length ? new Set(opts.kindsAny) : null;
+    const filters = opts.filters || null;
+    const hasFilters = !!(filters && ((filters.sizes && filters.sizes.length)
+      || filters.after || filters.before
+      || (filters.flags && filters.flags.length) || (filters.dirs && filters.dirs.length)))
+      || opts.showHidden === false || !!opts.recentOnly;
     const facets = new Map();
     const matched = [];
+    let total = 0;
+    let totalSize = 0;
     let scanned = 0;
-    for (const entry of entries) {
+    // Bounded max-heap (worst of the kept top-K at [0]) for partial selection.
+    const heap = limit !== Infinity && limit > 0 ? [] : null;
+    const heapPush = (hit) => {
+      if (heap.length < limit) {
+        heap.push(hit);
+        let i = heap.length - 1;
+        while (i > 0) {
+          const p = (i - 1) >> 1;
+          if (hitCompare(heap[i], heap[p], spec.dir) <= 0) break;
+          const t = heap[i]; heap[i] = heap[p]; heap[p] = t; i = p;
+        }
+      } else if (hitCompare(hit, heap[0], spec.dir) < 0) {
+        heap[0] = hit;
+        let i = 0;
+        for (;;) {
+          const l = i * 2 + 1; const r = l + 1; let worst = i;
+          if (l < heap.length && hitCompare(heap[l], heap[worst], spec.dir) > 0) worst = l;
+          if (r < heap.length && hitCompare(heap[r], heap[worst], spec.dir) > 0) worst = r;
+          if (worst === i) break;
+          const t = heap[i]; heap[i] = heap[worst]; heap[worst] = t; i = worst;
+        }
+      }
+    };
+    for (let idx = 0; idx < entries.length; idx++) {
+      const entry = entries[idx];
       scanned++;
-      if (opts.scopeKinds && !opts.scopeKinds.includes(entry.kind)) continue;
-      if (!passesFilters(entry, opts.filters || null, opts)) continue;
-      const indices = matchParsed(entry, parsed);
-      if (indices === null) continue;
-      matched.push({ entry, indices });
+      if ((scanned & 8191) === 0 && opts.shouldContinue && !opts.shouldContinue()) {
+        return {
+          results: [], took: (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0,
+          scanned, facets: [], total: 0, totalSize: 0, cancelled: true,
+          tokens: [], parsed, errors: parsed.errors, toggles: parsed.toggles,
+        };
+      }
+      if (scopeSet && !scopeSet.has(entry.kind)) continue;
+      if (hasFilters && !passesFilters(entry, filters, opts)) continue;
+      if (!compiled.empty && !compiledMatches(entry, compiled)) continue;
       facets.set(entry.kind, (facets.get(entry.kind) || 0) + 1);
+      if (kindsSet && !kindsSet.has(entry.kind)) continue;
+      total++;
+      totalSize += entry.size || 0;
+      if (limit === 0) continue;
+      const k = spec.key(entry, opts);
+      const k2 = spec.key2 ? spec.key2(entry, opts) : 0;
+      const nName = sort === 'kind' || sort === 'kindDesc' ? fields(entry).nName : '';
+      if (heap && heap.length >= limit) {
+        // Reject before allocating: most matches never enter the top-K.
+        const w = heap[0];
+        let c = k < w._k ? -1 : k > w._k ? 1 : 0;
+        if (!c) c = k2 < w._k2 ? -1 : k2 > w._k2 ? 1 : 0;
+        if (c) c *= spec.dir;
+        else {
+          const wn = w._n || (w._n = fields(w.entry).nName);
+          const cn = nName || fields(entry).nName;
+          c = cn < wn ? -1 : cn > wn ? 1 : idx - w._i;
+        }
+        if (c >= 0) continue;
+      }
+      const hit = new Hit(entry, parsed);
+      hit._k = k; hit._k2 = k2; hit._n = nName; hit._i = idx;
+      if (heap) heapPush(hit);
+      else matched.push(hit);
     }
-    const results = opts.kindsAny && opts.kindsAny.length
-      ? matched.filter((h) => opts.kindsAny.includes(h.entry.kind))
-      : matched;
-    const cmp = SORTS[sort];
-    results.sort((a, b) => cmp(a.entry, b.entry, opts));
+    const results = heap || matched;
+    results.sort((a, b) => hitCompare(a, b, spec.dir));
     const took = (typeof performance !== 'undefined' ? performance.now() : Date.now()) - t0;
     const kindList = Array.from(facets.entries())
       .map(([kind, count]) => ({ kind, count }))
       .filter((x) => x.count > 0)
       .sort((a, b) => b.count - a.count);
     return {
-      results, took, scanned, facets: kindList, total: results.length,
+      results, took, scanned, facets: kindList, total, totalSize,
       tokens: tokenize(query), parsed, errors: parsed.errors, toggles: parsed.toggles,
+    };
+  }
+
+  /* Latest-wins scheduler: debounce + cancellation token. Every schedule()
+     supersedes the previous one; only the newest value ever executes, and a
+     run that finishes after being superseded never delivers its result.
+     This is what keeps fast typing (and watcher/ingest refresh storms) from
+     rendering stale results over fresh ones. */
+  function createLatestRunner({ delay = 75, execute, onResult } = {}) {
+    let token = 0;
+    let timer = null;
+    let pending = null;
+    const fire = () => {
+      timer = null;
+      const mine = token;
+      const value = pending;
+      pending = null;
+      const out = execute(value, () => token === mine);
+      if (out && typeof out.then === 'function') {
+        out.then((r) => { if (token === mine && onResult) onResult(r, value); });
+      } else if (token === mine && onResult) {
+        onResult(out, value);
+      }
+    };
+    return {
+      schedule(value) {
+        token++;
+        pending = value;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(fire, delay);
+        return token;
+      },
+      flush(value) {
+        if (value !== undefined) { token++; pending = value; }
+        if (timer) clearTimeout(timer);
+        if (pending !== null) fire();
+        return token;
+      },
+      cancel() { token++; pending = null; if (timer) clearTimeout(timer); timer = null; },
+      get token() { return token; },
+      get pending() { return pending !== null; },
     };
   }
 
@@ -565,7 +831,10 @@
     for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); }
     return 'n-' + (h >>> 0).toString(36);
   }
-  /** Canonical entry shape used across the whole app. */
+  const EMPTY_TAGS = Object.freeze([]);
+  /** Canonical entry shape used across the whole app. Slim: empty optional
+      fields are omitted (callers already treat them as falsy) and the empty
+      tags array is shared — at 500k+ entries, per-entry fat is lag. */
   function canonicalEntry(raw, describeKind) {
     if (!raw || !raw.path) return null;
     const path = String(raw.path);
@@ -577,94 +846,152 @@
     let kind = raw.kind;
     if (isDir) kind = 'folder';
     else if (!kind || kind === 'folder' || kind === 'other') { const d = describeKind ? describeKind(name) : null; kind = d && d !== 'other' ? d : (kind || 'other'); }
-    return {
+    const entry = {
       id: raw.id || entryIdFor(path),
       name, path, dir, ext, kind, isDir,
       size: raw.size || 0,
       modified: raw.modified || 0,
-      created: raw.created || 0,
-      root: raw.root || '', rootPath: raw.rootPath || '',
       source: raw.source || 'native',
-      tags: raw.tags || [], starred: !!raw.starred, pinned: !!raw.pinned,
-      thumb: raw.thumb || '', meta: raw.meta || {},
-      ...(raw.url ? { url: raw.url } : {}),
-      ...(raw.content != null ? { content: raw.content } : {}),
-      ...(raw.badge ? { badge: raw.badge } : {}),
-      ...(raw.iconUrl ? { iconUrl: raw.iconUrl } : {}),
+      tags: raw.tags && raw.tags.length ? raw.tags : EMPTY_TAGS,
+      starred: !!raw.starred, pinned: !!raw.pinned,
+      meta: raw.meta || {},
     };
+    if (raw.created) entry.created = raw.created;
+    if (raw.root) entry.root = raw.root;
+    if (raw.rootPath) entry.rootPath = raw.rootPath;
+    if (raw.thumb) entry.thumb = raw.thumb;
+    if (raw.url) entry.url = raw.url;
+    if (raw.content != null) entry.content = raw.content;
+    if (raw.badge) entry.badge = raw.badge;
+    if (raw.iconUrl) entry.iconUrl = raw.iconUrl;
+    return entry;
   }
 
   /**
    * Merge incoming entries into the index (dedupe by path, refresh metadata,
    * keep user data: stars/pins/tags). No cap — the whole batch lands.
-   * Mutates and returns `entries` plus counts, for 100k+ entry speed.
+   * The path map (pathKey -> entry object) is cached on the index array and
+   * maintained incrementally by merge/watcher/prune, so a streamed batch is
+   * O(batch), never O(index) — the old map stored array indices, so any
+   * watcher delete invalidated it and the next batch rebuilt a 500k map.
+   * Updates mutate the existing entry in place (identity + folded-field
+   * cache survive; unchanged entries are not touched at all).
+   * opts.deltas: also return addedEntries/updatedEntries for incremental
+   * kind-count/size bookkeeping in the UI.
    */
   const mergeCache = new WeakMap();
-  function mergeEntries(entries, incoming, describeKind) {
-    // Rebuilding the path map per streamed batch is O(n^2) over a whole-PC
-    // scan; cache it on the index array and invalidate on watcher edits.
-    let cached = mergeCache.get(entries);
-    if (!cached || cached.length !== entries.length) {
-      const map = new Map();
-      for (let i = 0; i < entries.length; i++) map.set(pathKey(entries[i].path), i);
-      cached = { map, length: entries.length };
-      mergeCache.set(entries, cached);
+  function indexMap(entries) {
+    let map = mergeCache.get(entries);
+    if (!map) {
+      map = new Map();
+      for (let i = 0; i < entries.length; i++) map.set(pathKey(entries[i].path), entries[i]);
+      mergeCache.set(entries, map);
     }
-    const byPath = cached.map;
+    return map;
+  }
+  function mergeEntries(entries, incoming, describeKind, opts = {}) {
+    const byPath = indexMap(entries);
     let added = 0; let updated = 0;
+    const addedEntries = opts.deltas ? [] : null;
+    const updatedEntries = opts.deltas ? [] : null;
     for (const raw of incoming || []) {
       const next = canonicalEntry(raw, describeKind);
       if (!next) continue;
-      const at = byPath.get(pathKey(next.path));
-      if (at === undefined) {
-        byPath.set(pathKey(next.path), entries.length);
+      const key = pathKey(next.path);
+      const prev = byPath.get(key);
+      if (!prev) {
+        byPath.set(key, next);
         entries.push(next);
         added++;
+        if (addedEntries) addedEntries.push(next);
       } else {
-        const prev = entries[at];
-        entries[at] = {
-          ...next, id: prev.id,
-          starred: prev.starred, pinned: prev.pinned,
+        updated++;
+        const unchanged = prev.size === next.size && prev.modified === next.modified
+          && prev.name === next.name && prev.kind === next.kind && prev.ext === next.ext
+          && prev.isDir === next.isDir && !next.thumb && !next.url && next.content == null;
+        if (unchanged) continue;
+        if (updatedEntries) updatedEntries.push({ entry: prev, prevKind: prev.kind, prevSize: prev.size || 0 });
+        const keep = {
+          id: prev.id, starred: prev.starred, pinned: prev.pinned,
           tags: prev.tags && prev.tags.length ? prev.tags : next.tags,
           thumb: next.thumb || prev.thumb,
-          url: next.url || prev.url, content: next.content != null ? next.content : prev.content,
-          meta: { ...prev.meta, ...next.meta },
+          url: next.url || prev.url,
+          content: next.content != null ? next.content : prev.content,
+          meta: next.meta && Object.keys(next.meta).length ? { ...prev.meta, ...next.meta } : prev.meta,
           root: next.root || prev.root, rootPath: next.rootPath || prev.rootPath,
         };
-        updated++;
+        Object.assign(prev, next, keep);
+        if (!prev.thumb) delete prev.thumb;
+        if (!prev.url) delete prev.url;
+        if (prev.content == null) delete prev.content;
+        if (!prev.root) delete prev.root;
+        if (!prev.rootPath) delete prev.rootPath;
       }
     }
-    cached.length = entries.length;
-    return { entries, added, updated, total: entries.length };
+    const out = { entries, added, updated, total: entries.length };
+    if (addedEntries) { out.addedEntries = addedEntries; out.updatedEntries = updatedEntries; }
+    return out;
+  }
+
+  /** Remove a set of entry objects in place (array identity preserved so
+      the cached path map stays valid). Returns removed count. */
+  function removeEntryObjects(entries, doomed) {
+    if (!doomed.size) return 0;
+    const map = mergeCache.get(entries);
+    let w = 0;
+    for (let r = 0; r < entries.length; r++) {
+      const e = entries[r];
+      if (doomed.has(e)) { if (map) map.delete(pathKey(e.path)); continue; }
+      entries[w++] = e;
+    }
+    const removed = entries.length - w;
+    entries.length = w;
+    return removed;
   }
 
   /**
    * Watcher reducer: apply add / change / delete / rename (or a batch) to the
-   * in-memory index. Accepts the shapes a desktop watcher plausibly sends:
-   * {type|kind|event, entry, path, from, to, oldPath, newPath, events:[...]}.
+   * in-memory index. Delete/rename of a folder walks the cached path map's
+   * already-normalised keys instead of re-lowering every path in the index.
+   * Returns deltas so the UI can maintain counts incrementally.
    */
   function applyIndexEvent(entries, event, describeKind) {
-    if (!event) return { entries, changed: 0 };
+    const delta = { entries, changed: 0, addedEntries: [], removedEntries: [], updatedEntries: [] };
+    if (!event) return delta;
     const list = Array.isArray(event) ? event : (event.events || event.batch || [event]);
-    let changed = 0;
+    const map = indexMap(entries);
     for (const ev of list) {
       if (!ev) continue;
       const type = String(ev.type || ev.kind || ev.event || '').toLowerCase();
       if (type === 'batch' && (ev.events || ev.batch)) {
-        changed += applyIndexEvent(entries, ev.events || ev.batch, describeKind).changed;
+        const sub = applyIndexEvent(entries, ev.events || ev.batch, describeKind);
+        delta.changed += sub.changed;
+        delta.addedEntries.push(...sub.addedEntries);
+        delta.removedEntries.push(...sub.removedEntries);
+        delta.updatedEntries.push(...sub.updatedEntries);
         continue;
       }
       if (['add', 'added', 'create', 'created', 'upsert', 'change', 'changed', 'modify', 'modified', 'update', 'updated'].includes(type)) {
         const raw = ev.entry || ev;
-        if (raw && raw.path) { mergeEntries(entries, [raw], describeKind); changed++; }
+        if (raw && raw.path) {
+          const r = mergeEntries(entries, [raw], describeKind, { deltas: true });
+          delta.addedEntries.push(...r.addedEntries);
+          delta.updatedEntries.push(...r.updatedEntries);
+          delta.changed++;
+        }
         continue;
       }
       if (['delete', 'deleted', 'remove', 'removed', 'unlink'].includes(type)) {
         const target = pathKey(ev.path || (ev.entry && ev.entry.path));
         if (!target) continue;
-        for (let i = entries.length - 1; i >= 0; i--) {
-          const k = pathKey(entries[i].path);
-          if (k === target || k.startsWith(target + '/')) { entries.splice(i, 1); changed++; }
+        const doomed = new Set();
+        const exact = map.get(target);
+        if (exact) doomed.add(exact);
+        const prefix = target + '/';
+        for (const [k, e] of map) if (k.startsWith(prefix)) doomed.add(e);
+        if (doomed.size) {
+          delta.removedEntries.push(...doomed);
+          delta.changed += removeEntryObjects(entries, doomed);
         }
         continue;
       }
@@ -673,32 +1000,144 @@
         const to = ev.to || ev.newPath || ev.new_path || (ev.entry && ev.entry.path);
         if (!from || !to) continue;
         const fromKey = pathKey(from);
+        const prefix = fromKey + '/';
         const sep = String(to).includes('\\') && !String(to).includes('/') ? '\\' : '/';
-        let touched = 0;
-        for (const entry of entries) {
-          const k = pathKey(entry.path);
-          if (k === fromKey || k.startsWith(fromKey + '/')) {
-            const suffix = entry.path.slice(String(from).length).replace(/^[\\/]+/, '');
-            entry.path = suffix ? String(to).replace(/[\\/]+$/, '') + sep + suffix.split(/[\\/]/).join(sep) : String(to);
-            entry.dir = entry.path.slice(0, Math.max(entry.path.lastIndexOf('/'), entry.path.lastIndexOf('\\'))) || '';
-            if (!suffix) {
-              entry.name = entry.path.split(/[\\/]/).filter(Boolean).pop() || entry.name;
-              entry.ext = entry.isDir || entry.kind === 'folder' ? '' : (entry.name.includes('.') ? entry.name.split('.').pop().toLowerCase() : '');
-              if (describeKind && entry.kind !== 'folder') entry.kind = describeKind(entry.name);
-              if (ev.entry) Object.assign(entry, { size: ev.entry.size != null ? ev.entry.size : entry.size, modified: ev.entry.modified || entry.modified });
-            }
-            touched++;
-          }
+        const hits = [];
+        const exact = map.get(fromKey);
+        if (exact) hits.push([fromKey, exact]);
+        for (const [k, e] of map) if (k.startsWith(prefix)) hits.push([k, e]);
+        if (!hits.length && ev.entry && ev.entry.path) {
+          const r = mergeEntries(entries, [ev.entry], describeKind, { deltas: true });
+          delta.addedEntries.push(...r.addedEntries);
+          delta.updatedEntries.push(...r.updatedEntries);
+          delta.changed++;
+          continue;
         }
-        if (!touched && ev.entry && ev.entry.path) mergeEntries(entries, [ev.entry], describeKind);
-        changed += Math.max(touched, 1);
+        for (const [k, entry] of hits) {
+          map.delete(k);
+          const prevKind = entry.kind;
+          const prevSize = entry.size || 0;
+          const suffix = entry.path.slice(String(from).length).replace(/^[\\/]+/, '');
+          entry.path = suffix ? String(to).replace(/[\\/]+$/, '') + sep + suffix.split(/[\\/]/).join(sep) : String(to);
+          entry.dir = entry.path.slice(0, Math.max(entry.path.lastIndexOf('/'), entry.path.lastIndexOf('\\'))) || '';
+          if (!suffix) {
+            entry.name = entry.path.split(/[\\/]/).filter(Boolean).pop() || entry.name;
+            entry.ext = entry.isDir || entry.kind === 'folder' ? '' : (entry.name.includes('.') ? entry.name.split('.').pop().toLowerCase() : '');
+            if (describeKind && entry.kind !== 'folder') entry.kind = describeKind(entry.name);
+            if (ev.entry) Object.assign(entry, { size: ev.entry.size != null ? ev.entry.size : entry.size, modified: ev.entry.modified || entry.modified });
+          }
+          map.set(pathKey(entry.path), entry);
+          delta.updatedEntries.push({ entry, prevKind, prevSize });
+          delta.changed++;
+        }
         continue;
       }
-      // Unknown shape with an entry attached: treat as upsert, never crash.
-      if (ev.entry && ev.entry.path) { mergeEntries(entries, [ev.entry], describeKind); changed++; }
+      if (ev.entry && ev.entry.path) {
+        const r = mergeEntries(entries, [ev.entry], describeKind, { deltas: true });
+        delta.addedEntries.push(...r.addedEntries);
+        delta.updatedEntries.push(...r.updatedEntries);
+        delta.changed++;
+      }
     }
-    if (changed) mergeCache.delete(entries);
-    return { entries, changed };
+    return delta;
+  }
+
+  /* ------------------------- scan scope (pure) ---------------------------- */
+  /* What Nova indexes: 'all' drives, 'folders' (only chosen paths), or null
+     (never chosen — first run must ASK, never auto-scan a whole PC). */
+  function normalizeScanPath(p) {
+    let s = String(p || '').trim();
+    if (!s) return '';
+    // Strip trailing separators, but keep a drive/filesystem root intact.
+    if (!/^[a-z]:[\\/]?$/i.test(s) && s !== '/' && s !== '\\') s = s.replace(/[\\/]+$/, '');
+    return s;
+  }
+  function sanitizeScanSettings(settings) {
+    const s = settings || {};
+    const scope = s.scanScope === 'all' || s.scanScope === 'folders' ? s.scanScope : null;
+    return { scanScope: scope, scanPaths: addScanPaths([], Array.isArray(s.scanPaths) ? s.scanPaths : []) };
+  }
+  /** Add paths, deduped case/separator-insensitively, order preserved.
+      A path already covered by a chosen parent is dropped as redundant. */
+  function addScanPaths(list, paths) {
+    const out = [];
+    const keys = [];
+    const push = (p) => {
+      const clean = normalizeScanPath(p);
+      if (!clean) return;
+      const key = pathKey(clean);
+      if (keys.some((k) => key === k || key.startsWith(k + '/'))) return;
+      // A new parent makes previously-chosen children redundant.
+      for (let i = keys.length - 1; i >= 0; i--) {
+        if (keys[i].startsWith(key + '/')) { keys.splice(i, 1); out.splice(i, 1); }
+      }
+      keys.push(key);
+      out.push(clean);
+    };
+    for (const p of list || []) push(p);
+    for (const p of paths || []) push(p);
+    return out;
+  }
+  function removeScanPath(list, path) {
+    const key = pathKey(normalizeScanPath(path));
+    return (list || []).filter((p) => pathKey(normalizeScanPath(p)) !== key);
+  }
+  function pathUnderAny(path, roots) {
+    const key = pathKey(path);
+    for (const root of roots || []) {
+      const rk = pathKey(normalizeScanPath(root));
+      if (rk && (key === rk || key.startsWith(rk + '/'))) return true;
+    }
+    return false;
+  }
+  /**
+   * Prune the in-memory index to the chosen folders (scope switch all ->
+   * folders, or a folder removed). Native entries outside every chosen path
+   * go; manual/browser imports the user added by hand stay. In place.
+   */
+  function pruneToScanPaths(entries, paths) {
+    const doomed = new Set();
+    for (const e of entries) {
+      if (e.source && e.source !== 'native') continue;
+      if (!pathUnderAny(e.path, paths)) doomed.add(e);
+    }
+    const removedEntries = [...doomed];
+    const removed = removeEntryObjects(entries, doomed);
+    return { entries, removed, removedEntries };
+  }
+  /**
+   * Decide what launch does. Existing users (an index already exists, scope
+   * never stored) keep what they have: desktop defaults to 'all' reflecting
+   * the current whole-PC index; browser defaults to 'folders' (it can only
+   * ever have granted folders). No index + no choice = ask, do not scan.
+   */
+  function resolveScanScope({ scope = null, paths = [], hasIndex = false, isDesktop = false, rootPaths = [] } = {}) {
+    const cleanPaths = addScanPaths([], paths);
+    if (scope === 'all' || scope === 'folders') {
+      const finalPaths = scope === 'folders' && !cleanPaths.length ? addScanPaths([], rootPaths) : cleanPaths;
+      if (hasIndex) return { scope, paths: finalPaths, action: 'use-index', migrated: false };
+      if (scope === 'all') return { scope, paths: finalPaths, action: isDesktop ? 'scan-all' : 'choose', migrated: false };
+      return { scope, paths: finalPaths, action: finalPaths.length ? 'scan-folders' : 'choose', migrated: false };
+    }
+    if (hasIndex) {
+      return isDesktop
+        ? { scope: 'all', paths: cleanPaths, action: 'use-index', migrated: true }
+        : { scope: 'folders', paths: addScanPaths(cleanPaths, rootPaths), action: 'use-index', migrated: true };
+    }
+    return { scope: null, paths: cleanPaths, action: 'choose', migrated: false };
+  }
+  /** Per-chosen-path entry counts from the index (settings list). One pass. */
+  function countUnderPaths(entries, paths) {
+    const keys = (paths || []).map((p) => pathKey(normalizeScanPath(p)));
+    const counts = keys.map(() => 0);
+    if (!keys.length) return counts;
+    for (const e of entries) {
+      const key = pathKey(e.path);
+      for (let i = 0; i < keys.length; i++) {
+        if (key === keys[i] || key.startsWith(keys[i] + '/')) { counts[i]++; break; }
+      }
+    }
+    return counts;
   }
 
   /** Serialize the whole index (no truncation) for persistence. */
@@ -767,9 +1206,16 @@
     const idle = (typeof window !== 'undefined' && window.requestIdleCallback)
       || ((fn) => setTimeout(() => fn({ timeRemaining: () => 8 }), 24));
     return new Promise((resolve) => {
-      const slice = () => {
-        const end = Math.min(total, i + 400);
-        while (i < end) fields(entries[i++]);
+      const slice = (deadline) => {
+        // Time-budgeted slices (not fixed 400): folding 500k entries at
+        // 400/idle-callback never finished, so the first keystroke paid.
+        const budget = deadline && deadline.timeRemaining ? Math.max(4, deadline.timeRemaining()) : 8;
+        const until = (typeof performance !== 'undefined' ? performance.now() : Date.now()) + budget;
+        while (i < total) {
+          const end = Math.min(total, i + 2000);
+          while (i < end) fields(entries[i++]);
+          if ((typeof performance !== 'undefined' ? performance.now() : Date.now()) >= until) break;
+        }
         if (i < total) return idle(slice);
         resolve(total);
       };
@@ -779,9 +1225,12 @@
 
   return {
     normalize, tokenize, parseQuery, parseSize, parseSizeValue, parseDateRange,
-    run, highlight, warm, SORTS, SIZE_PRESETS, SYNTAX_HELP, OPERATORS,
+    run, highlight, highlightIndices, warm, SORTS, SIZE_PRESETS, SYNTAX_HELP, OPERATORS,
+    createLatestRunner,
     virtualWindow, canonicalEntry, mergeEntries, applyIndexEvent,
     serializeIndex, deserializeIndex, entryIdFor, pathKey,
+    normalizeScanPath, sanitizeScanSettings, addScanPaths, removeScanPath,
+    pathUnderAny, pruneToScanPaths, resolveScanScope, countUnderPaths,
     makeBookmark, addBookmark, removeBookmark, addHistory, recordRun, recentPaths,
     _fields: fields, _matchParsed: matchParsed,
   };

@@ -71,7 +71,66 @@
     browserFiles: new Map(),
     fsRoots: new Map(),
     types: new Set(),
+    activeIndex: -1,       // index into state.run.results (no O(n) find per key)
+    rootCounts: {},        // per-chosen-path counts reported by the shell
+    scanSession: false,    // a bootstrap-owned streamed scan is running
+    scopeChoice: false,    // first-run: waiting for Scan all / Choose folders
   };
+
+  /* Incremental index stats. Kind counts / total size / folder set / id map
+     are maintained from ingest+watcher deltas — NEVER by scanning 500k
+     entries per render (renderScopes+renderFilterBar+refreshMeta used to
+     do 4+ full scans, ~0.5s on a whole-PC index, on every refresh). */
+  const stats = {
+    kindCounts: new Map(),
+    totalSize: 0,
+    folders: new Set(),
+    byId: new Map(),
+  };
+  function recomputeStats() {
+    stats.kindCounts = new Map();
+    stats.totalSize = 0;
+    stats.folders = new Set();
+    stats.byId = new Map();
+    for (const e of store.state.entries) {
+      stats.kindCounts.set(e.kind, (stats.kindCounts.get(e.kind) || 0) + 1);
+      stats.totalSize += e.size || 0;
+      if (e.dir) stats.folders.add(e.dir);
+      if (e.id) stats.byId.set(e.id, e);
+    }
+    state.types = new Set(stats.kindCounts.keys());
+  }
+  function applyStatsDelta(delta) {
+    if (!delta) { recomputeStats(); return; }
+    const bump = (kind, d) => {
+      const next = (stats.kindCounts.get(kind) || 0) + d;
+      if (next > 0) stats.kindCounts.set(kind, next);
+      else stats.kindCounts.delete(kind);
+    };
+    for (const e of delta.addedEntries || []) {
+      bump(e.kind, 1);
+      stats.totalSize += e.size || 0;
+      if (e.dir) stats.folders.add(e.dir);
+      if (e.id) stats.byId.set(e.id, e);
+    }
+    for (const e of delta.removedEntries || []) {
+      bump(e.kind, -1);
+      stats.totalSize -= e.size || 0;
+      if (e.id && stats.byId.get(e.id) === e) stats.byId.delete(e.id);
+    }
+    for (const u of delta.updatedEntries || []) {
+      if (u.prevKind !== u.entry.kind) { bump(u.prevKind, -1); bump(u.entry.kind, 1); }
+      stats.totalSize += (u.entry.size || 0) - (u.prevSize || 0);
+      if (u.entry.dir) stats.folders.add(u.entry.dir);
+      if (u.entry.id) stats.byId.set(u.entry.id, u.entry);
+    }
+    state.types = new Set(stats.kindCounts.keys());
+  }
+  /* Single funnel after entries change: bump cached summaries + stats. */
+  function noteEntriesChanged(delta) {
+    store.noteIndexChanged();
+    applyStatsDelta(delta);
+  }
 
   const refs = {};
 
@@ -109,6 +168,8 @@
     bindStatusBar();
     bindIndexControls();
     NS.preview.bindLightbox();
+    recomputeStats();
+    bindScanScope();
     renderHero();
     renderHistory();
     renderScopes();
@@ -129,7 +190,9 @@
     window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
       if (store.state.settings.theme === 'system') applyTheme();
     });
-    setInterval(refreshIndexStatus, 5000);
+    // Status text only changes while scanning; poll gently and never
+    // while hidden. refreshIndexStatus itself skips unchanged DOM writes.
+    setInterval(() => { if (!document.hidden) refreshIndexStatus(); }, 20000);
     console.info('%cNOVA SEARCH', 'font-weight:700;letter-spacing:.2em;color:#a78bfa', `v${NS.version} · local-first`);
   }
 
@@ -177,9 +240,7 @@
 
   function refreshMeta() {
     const entries = store.state.entries;
-    const folders = store.folderSummary();
-    const kinds = new Set(entries.map((e) => e.kind));
-    state.types = kinds;
+    const kinds = stats.kindCounts;
     const roots = Object.values(store.state.roots).filter(Boolean);
     const label = roots.length ? `${fmtNum(entries.length)} indexed` : 'nothing indexed';
     const countEl = $('#indexCount');
@@ -189,36 +250,28 @@
       : 'no files indexed yet';
     if (refs.indexState) refs.indexState.querySelector('b').textContent = roots.length ? 'Indexed' : 'Not indexed';
 
-    // hero stats — the fourth cell reports a real median, never a single sample
     if (refs.heroStats) {
-      const totalSize = entries.reduce((sum, e) => sum + (e.size || 0), 0);
+      const totalSize = stats.totalSize;
       const recent = (state.recentTook || []).slice(-9).sort((a, b) => a - b);
       const median = recent.length ? recent[Math.floor(recent.length / 2)] : null;
-      // Root-level files have no sub-folder of their own; the drive they live
-      // on is still a location, so count roots as locations too.
-      const rootNames = new Set(Object.values(store.state.roots).filter(Boolean).map((r) => r.name));
-      const locations = new Set([...folders.keys(), ...rootNames]);
-      const stats = entries.length
+      const locations = stats.folders.size + roots.length;
+      const statsRows = entries.length
         ? [
           { value: fmtNum(entries.length), unit: '', label: 'files indexed' },
           { value: String(kinds.size), unit: '', label: 'formats live' },
-          { value: fmtNum(locations.size), unit: '', label: locations.size === 1 ? 'location' : 'locations' },
+          { value: fmtNum(locations), unit: '', label: locations === 1 ? 'location' : 'locations' },
           { value: median != null ? String(Math.max(1, Math.round(median))) : '—', unit: 'ms', label: 'median query' },
         ]
         : [
           { value: '0', unit: '', label: 'files indexed' },
           { value: NS.bootstrap ? NS.bootstrap.capacity().label : 'Local', unit: '', label: 'ready to index', wide: true },
         ];
-      refs.heroStats.innerHTML = stats.map((st) => `<div class="stat${st.wide ? ' wide' : ''}"><b>${st.value}${st.unit ? `<span class="unit">${st.unit}</span>` : ''}</b><span>${st.label}</span></div>`).join('');
+      refs.heroStats.innerHTML = statsRows.map((st) => `<div class="stat${st.wide ? ' wide' : ''}"><b>${st.value}${st.unit ? `<span class="unit">${st.unit}</span>` : ''}</b><span>${st.label}</span></div>`).join('');
       refs.heroStats.title = `${fmtBytes(totalSize)} tracked locally`;
-      refs.heroStats.querySelectorAll('.stat b').forEach((b, i) => {
-        b.style.animation = 'none';
-      });
     }
 
-    // storage meter
     if (refs.storageSize) {
-      refs.storageSize.textContent = fmtBytes(entries.reduce((s, e) => s + (e.size || 0), 0));
+      refs.storageSize.textContent = fmtBytes(stats.totalSize);
       const fill = entries.length ? clamp(Math.log10(entries.length + 1) / 6 * 100, 2, 100) : 0;
       refs.storageFill.style.width = fill + '%';
       refs.storageText.textContent = `${fmtNum(entries.length)} entries · metadata only, stored on this device.`;
@@ -228,8 +281,19 @@
     refreshIndexStatus();
   }
 
-  /* Status bar: indexed count, roots, last scan, watching/paused, results. */
+  /* Status bar: indexed count, roots, last scan, watching/paused, results.
+     Called from polls/progress often — skip every DOM write when the
+     visible signature has not changed. */
+  let lastStatusSig = '';
   function refreshIndexStatus() {
+    const sig = [
+      store.state.entries.length, state.indexing, state.indexCount, state.paused,
+      state.watching, store.state.lastScan,
+      Object.keys(store.state.roots || {}).length,
+      store.state.settings.scanScope,
+    ].join('|');
+    if (sig === lastStatusSig) return;
+    lastStatusSig = sig;
     const entries = store.state.entries.length;
     const roots = Object.values(store.state.roots || {}).filter(Boolean);
     if (refs.sbCount) {
@@ -277,35 +341,37 @@
     refreshIndexStatus();
   }
 
+  let lastFilterBarSig = '';
   function renderFilterBar() {
     const wrap = refs.filterBar;
     if (!wrap) return;
-    const entries = store.state.entries;
-    const kindCounts = new Map();
-    for (const e of entries) kindCounts.set(e.kind, (kindCounts.get(e.kind) || 0) + 1);
+    const sig = `${store.state.entries.length}|${state.scope}|${[...stats.kindCounts.values()].join(',')}`;
+    if (sig === lastFilterBarSig) return;
+    lastFilterBarSig = sig;
     wrap.innerHTML = FILTER_BAR.map((f) => {
       const count = f.recent
         ? Object.keys(store.state.runCounts || {}).length
-        : f.kinds ? f.kinds.reduce((sum, k) => sum + (kindCounts.get(k) || 0), 0)
-        : entries.length;
+        : f.kinds ? f.kinds.reduce((sum, k) => sum + (stats.kindCounts.get(k) || 0), 0)
+        : store.state.entries.length;
       return `<button class="fbar-btn ${state.scope === f.id ? 'active' : ''}" data-filter-scope="${f.id}" role="tab" aria-selected="${state.scope === f.id}">
         ${icon(f.icon, { size: 13 })}<span>${esc(f.label)}</span><b>${fmtNum(count)}</b></button>`;
     }).join('');
   }
 
+  let lastScopesSig = '';
   function renderScopes() {
     if (!refs.scopes) return;
-    const entries = store.state.entries;
-    const kindCounts = new Map();
-    for (const e of entries) kindCounts.set(e.kind, (kindCounts.get(e.kind) || 0) + 1);
+    const sig = `${store.state.entries.length}|${state.scope}|${[...stats.kindCounts.values()].join(',')}`;
+    if (sig === lastScopesSig) return;
+    lastScopesSig = sig;
     const counts = new Map();
     for (const scope of SCOPES) {
       if (!scope.kinds) continue;
-      counts.set(scope.id, scope.kinds.reduce((sum, k) => sum + (kindCounts.get(k) || 0), 0));
+      counts.set(scope.id, scope.kinds.reduce((sum, k) => sum + (stats.kindCounts.get(k) || 0), 0));
     }
     refs.scopes.innerHTML = SCOPES.map((scope) => `
-      <button class="scope ${state.scope === scope.id ? 'active' : ''}" data-scope="${scope.id}" title="${scope.label} — ${scope.kinds ? fmtNum(counts.get(scope.id) || 0) : fmtNum(entries.length)} files">
-        <span data-icon="${scope.icon}"></span><span class="sc-label">${scope.label}</span>${scope.kinds ? `<b>${fmtNum(counts.get(scope.id) || 0)}</b>` : `<b>${fmtNum(entries.length)}</b>`}
+      <button class="scope ${state.scope === scope.id ? 'active' : ''}" data-scope="${scope.id}" title="${scope.label} — ${scope.kinds ? fmtNum(counts.get(scope.id) || 0) : fmtNum(store.state.entries.length)} files">
+        <span data-icon="${scope.icon}"></span><span class="sc-label">${scope.label}</span>${scope.kinds ? `<b>${fmtNum(counts.get(scope.id) || 0)}</b>` : `<b>${fmtNum(store.state.entries.length)}</b>`}
       </button>`).join('');
     ui.paintIcons(refs.scopes);
     syncScopeFade();
@@ -373,7 +439,10 @@
     renderHeroCta(empty, cap);
   }
 
-  /* The hero's primary action: index this machine, in one click. */
+  /* The hero's primary action. First run (nothing indexed, scope never
+     chosen) shows the explicit choice — Scan all drives OR Choose folders —
+     and nothing scans until Haidar picks. After that the CTA reflects the
+     chosen scope. Browser mode honestly cannot scan a whole PC. */
   function renderHeroCta(empty, cap) {
     let host = $('#heroCta');
     if (!host) {
@@ -382,7 +451,40 @@
       anchor.parentNode.insertBefore(host, anchor.nextSibling);
     }
     const isDesktop = cap.engine === 'desktop';
-    if (empty) {
+    const scope = store.state.settings.scanScope;
+    const paths = store.state.settings.scanPaths || [];
+    if (empty && !scope && state.scopeChoice) {
+      host.className = 'hero-cta scope-choice';
+      host.innerHTML = `
+        <p class="scope-choice-title">What should Nova index?</p>
+        <div class="scope-choice-cards">
+          <button class="scope-card" data-cta="choose-all" ${isDesktop ? '' : 'disabled title="A browser cannot scan a whole PC — use the Nova desktop app for all drives"'}>
+            <span class="scope-card-ic" data-icon="drive"></span>
+            <b>Scan all drives</b>
+            <small>${isDesktop ? 'Every fixed drive on this PC. Best coverage; on a huge PC the first scan takes a while.' : 'Needs the Nova desktop app — a browser cannot read whole drives.'}</small>
+          </button>
+          <button class="scope-card" data-cta="choose-folders">
+            <span class="scope-card-ic" data-icon="folderPlus"></span>
+            <b>Choose folders</b>
+            <small>Only the folders you pick. Faster and lighter — you can add more any time in Settings.</small>
+          </button>
+        </div>
+        <p class="cta-hint">Nothing is uploaded. You can change this later in Settings.</p>`;
+    } else if (empty && !scope) {
+      // Scope not resolved yet (persistent index still loading): never
+      // flash the first-run choice at an existing user.
+      host.className = 'hero-cta quiet';
+      host.innerHTML = `<span class="cta-count">Loading your index…</span>`;
+    } else if (empty && scope === 'folders') {
+      host.className = 'hero-cta';
+      host.innerHTML = `
+        <button class="cta-primary" data-cta="scan-folders">
+          <span data-icon="folderPlus"></span>
+          ${paths.length ? `Index ${paths.length} chosen folder${paths.length === 1 ? '' : 's'}` : 'Choose folders to index'}
+        </button>
+        <button class="cta-ghost" data-cta="import"><span data-icon="download"></span>Add files</button>
+        <p class="cta-hint">Nova indexes only the folders you chose. Nothing is uploaded.</p>`;
+    } else if (empty) {
       host.className = 'hero-cta';
       host.innerHTML = `
         <button class="cta-primary" data-cta="${isDesktop ? 'scan-pc' : 'index'}">
@@ -397,7 +499,7 @@
       host.className = 'hero-cta quiet';
       host.innerHTML = `
         <button class="cta-ghost" data-cta="index"><span data-icon="plus"></span>Index another folder</button>
-        <span class="cta-count">${fmtNum(cap.indexed)} files · ${cap.roots || 1} location${(cap.roots || 1) === 1 ? '' : 's'}</span>`;
+        <span class="cta-count">${fmtNum(cap.indexed)} files · ${cap.roots || 1} location${(cap.roots || 1) === 1 ? '' : 's'}${scope === 'folders' ? ' · chosen folders only' : ''}</span>`;
     }
     ui.paintIcons(host);
     host.querySelectorAll('[data-cta]').forEach((btn) => {
@@ -405,6 +507,12 @@
         const act = btn.dataset.cta;
         if (act === 'index') indexFolders();
         else if (act === 'scan-pc') NS.bootstrap.scanThisPc();
+        else if (act === 'choose-all') applyScanScope('all');
+        else if (act === 'choose-folders') chooseScanFolders({ firstRun: true });
+        else if (act === 'scan-folders') {
+          if (paths.length && window.nova?.isDesktop) NS.bootstrap.scanPaths(paths);
+          else chooseScanFolders();
+        }
         else if (act === 'import') refs.fileInput.click();
       });
     });
@@ -453,13 +561,14 @@
     });
   }
 
-  /* Typing never janks: coalesce bursts into one search+render per frame. */
-  let searchQueued = false;
-  function scheduleSearch() {
-    if (searchQueued) return;
-    searchQueued = true;
-    requestAnimationFrame(() => { searchQueued = false; runSearch(); });
-  }
+  /* Typing never janks: debounce ~75ms and only the LATEST query ever
+     runs/renders (cancellation token in createLatestRunner). A full-index
+     scan per keystroke was the core lag on a whole-PC index. */
+  const searchRunner = search.createLatestRunner({
+    delay: 75,
+    execute: (_value, isCurrent) => runSearch({ isCurrent }),
+  });
+  function scheduleSearch() { searchRunner.schedule(state.query); }
 
   function onQueryKeydown(ev) {
     if (ev.key === 'ArrowDown') {
@@ -477,6 +586,7 @@
     if (ev.key === 'Enter') {
       ev.preventDefault();
       ev.stopPropagation();
+      searchRunner.cancel();
       runSearch({ commit: true });
       const entry = entryById(state.activeId) || (state.run && state.run.results[0] && state.run.results[0].entry);
       if (entry) {
@@ -562,6 +672,8 @@
   function runSearch(opts = {}) {
     const entries = entriesForView();
     const scope = SCOPES.find((x) => x.id === state.scope);
+    const hasQuery = !!state.query.trim();
+    const showResults = hasQuery || state.scope !== 'everything' || state.chipKind || state.dirFilter || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
     const run = search.run(entries, state.query, {
       sort: scope && scope.recent && state.sort === 'date' ? 'recent' : state.sort,
       showHidden: store.state.settings.showHidden,
@@ -574,16 +686,29 @@
       matchPath: state.toggles.matchPath,
       runCounts: store.state.runCounts,
       recentOnly: !!(scope && scope.recent),
+      // Hero shows no result list: materialise only the top few (Enter /
+      // palette still work) instead of sorting the whole index per keystroke.
+      // Counts/facets/totalSize still cover every match.
+      limit: showResults ? undefined : 64,
+      shouldContinue: opts.isCurrent,
     });
+    if (run.cancelled) return run;
     renderSyntaxHint(run);
     state.run = run;
     state.lastTook = run.took;
     if (run.took != null && run.total > 0) {
       state.recentTook = (state.recentTook || []).concat(run.took).slice(-30);
     }
+    // Keep the active row stable across refreshes without an O(results)
+    // scan on every render: resolve once here, then track by index.
+    state.activeIndex = state.activeId
+      ? run.results.findIndex((r) => r.entry.id === state.activeId)
+      : -1;
+    if (state.activeIndex === -1 && run.results.length) {
+      state.activeIndex = 0;
+      state.activeId = run.results[0].entry.id;
+    }
     if (state.view === 'search') {
-      const hasQuery = !!state.query.trim();
-      const showResults = hasQuery || state.scope !== 'everything' || state.chipKind || state.dirFilter || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
       refs.app.dataset.mode = showResults ? 'results' : 'hero';
       refs.hero.hidden = showResults;
       if (!showResults) renderHistory();
@@ -606,6 +731,7 @@
       const median = refs.heroStats.querySelectorAll('.stat b')[3];
       if (median) median.innerHTML = `${ms}<span class="unit">ms</span>`;
     }
+    return run;
   }
 
   /* Pre-fold the corpus while the UI is idle so the first keystroke is instant. */
@@ -621,8 +747,9 @@
 
   function refreshMetaLite() {
     if (!refs.resultMeta || !state.run) return;
-    const totalSize = state.run.results.reduce((s, r) => s + (r.entry.size || 0), 0);
-    refs.resultMeta.innerHTML = `<b>${fmtNum(state.run.total)}</b> ${state.run.total === 1 ? 'match' : 'matches'} · ${fmtBytes(totalSize)} · <b>${fmtTime(state.run.took)}</b> · scanned ${fmtNum(state.run.scanned)}`;
+    // totalSize is computed in the search pass itself — no second reduce
+    // over up to 500k results on every keystroke.
+    refs.resultMeta.innerHTML = `<b>${fmtNum(state.run.total)}</b> ${state.run.total === 1 ? 'match' : 'matches'} · ${fmtBytes(state.run.totalSize || 0)} · <b>${fmtTime(state.run.took)}</b> · scanned ${fmtNum(state.run.scanned)}`;
   }
 
   function entriesForView() {
@@ -801,9 +928,6 @@
     } else {
       renderVirtualWindow();
     }
-    if (!state.activeId || !run.results.some((r) => r.entry.id === state.activeId)) {
-      state.activeId = run.results[0].entry.id;
-    }
     paintActive();
     updateSelectionBar();
   }
@@ -941,14 +1065,22 @@
       const desktop = cap.engine === 'desktop';
       refs.emptyArt.innerHTML = ui.emptyArt('search');
       refs.emptyTitle.textContent = 'Nothing indexed yet';
-      refs.emptyText.textContent = desktop
-        ? 'Nova indexes every drive on this machine in the background — every file, no cap, names and metadata only, nothing uploaded. Search works while it runs.'
-        : 'Choose a folder to search. Nova reads names, dates and sizes in place and can play any media inside it.';
+      const scope = store.state.settings.scanScope;
+      refs.emptyText.textContent = !scope
+        ? 'Choose what Nova indexes: all drives, or only folders you pick. Names and metadata only, nothing uploaded.'
+        : scope === 'folders'
+          ? 'Nova indexes only your chosen folders. Add one to start searching it.'
+          : desktop
+            ? 'Nova indexes every drive on this machine in the background — every file, no cap, names and metadata only, nothing uploaded. Search works while it runs.'
+            : 'Choose a folder to search. Nova reads names, dates and sizes in place and can play any media inside it.';
       refs.emptyActions.innerHTML = `
-        <button class="ghost-btn primary" data-empty-scan>${icon(desktop ? 'drive' : 'folderPlus', { size: 14 })}${desktop ? 'Index this PC' : 'Index a folder'}</button>
+        <button class="ghost-btn primary" data-empty-scan>${icon(scope === 'all' && desktop ? 'drive' : 'folderPlus', { size: 14 })}${!scope ? 'Choose what to index' : scope === 'folders' ? 'Choose folders' : desktop ? 'Index this PC' : 'Index a folder'}</button>
         <button class="ghost-btn" data-empty-import>${icon('download', { size: 14 })}Add files</button>`;
       refs.emptyActions.querySelector('[data-empty-scan]')?.addEventListener('click', () => {
-        if (desktop) NS.bootstrap.scanThisPc(); else indexFolders();
+        if (!scope) showScopeChoice();
+        else if (scope === 'folders') chooseScanFolders();
+        else if (desktop) NS.bootstrap.scanThisPc();
+        else indexFolders();
       });
       refs.emptyActions.querySelector('[data-empty-import]')?.addEventListener('click', () => refs.fileInput.click());
       return;
@@ -969,12 +1101,14 @@
 
   /* ---------- selection ---------- */
   function entryById(id) {
-    return store.state.entries.find((e) => e.id === id) || null;
+    if (!id) return null;
+    return stats.byId.get(id) || null;
   }
 
   function activeItem() {
-    if (!state.run || !state.activeId) return null;
-    return state.run.results.find((r) => r.entry.id === state.activeId) || null;
+    if (!state.run || state.activeIndex < 0) return null;
+    const item = state.run.results[state.activeIndex];
+    return item && item.entry.id === state.activeId ? item : null;
   }
 
   function navRows() {
@@ -982,8 +1116,7 @@
   }
 
   function activeIndex() {
-    if (!state.run) return -1;
-    return state.run.results.findIndex((r) => r.entry.id === state.activeId);
+    return state.activeIndex;
   }
 
   function paintActive() {
@@ -1018,9 +1151,10 @@
 
   function moveActive(delta) {
     if (!state.run || !state.run.results.length) return;
-    let index = activeIndex();
+    let index = state.activeIndex;
     if (index === -1) index = 0;
     index = clamp(index + delta, 0, state.run.results.length - 1);
+    state.activeIndex = index;
     state.activeId = state.run.results[index].entry.id;
     ensureActiveVisible();
     paintActive();
@@ -1059,13 +1193,14 @@
       if (ev.metaKey || ev.ctrlKey) {
         if (state.multi.has(id)) state.multi.delete(id); else state.multi.add(id);
         state.activeId = id;
+        state.activeIndex = Number(row.dataset.index) || 0;
         updateSelectionBar();
         paintActive();
         return;
       }
       if (ev.shiftKey && state.activeId && state.run) {
         const from = activeIndex();
-        const to = state.run.results.findIndex((r) => r.entry.id === id);
+        const to = Number(row.dataset.index);
         if (from !== -1 && to !== -1) {
           for (let i = Math.min(from, to); i <= Math.max(from, to); i++) state.multi.add(state.run.results[i].entry.id);
           updateSelectionBar();
@@ -1075,6 +1210,7 @@
         updateSelectionBar();
       }
       state.activeId = id;
+      state.activeIndex = Number(row.dataset.index) || 0;
       paintActive();
       const entry = entryById(id);
       if (entry) {
@@ -1093,6 +1229,7 @@
       if (!row) return;
       ev.preventDefault();
       state.activeId = row.dataset.id;
+      state.activeIndex = Number(row.dataset.index) || 0;
       paintActive();
       openRowMenu(entryById(row.dataset.id), { left: ev.clientX, top: ev.clientY, width: 0, height: 0, right: ev.clientX, bottom: ev.clientY });
     });
@@ -1459,7 +1596,14 @@
   function peek(entry) {
     if (!entry) return;
     if (entry.kind === 'folder') { drillInto(entry); return; }
-    NS.preview.openLightbox(entry, state.run ? state.run.results.map((r) => r.entry) : [entry]);
+    let context = [entry];
+    if (state.run && state.run.results.length) {
+      const at = Math.max(0, state.activeIndex);
+      const from = Math.max(0, Math.min(at - 250, state.run.results.length - 500));
+      context = state.run.results.slice(from, from + 500).map((r) => r.entry);
+      if (!context.includes(entry)) context = [entry, ...context];
+    }
+    NS.preview.openLightbox(entry, context);
   }
 
   async function openEntry(entry) {
@@ -1486,6 +1630,7 @@
     $('#btnSettings').addEventListener('click', () => {
       ui.resetSettingsForm();
       syncIndexOptionFields();
+      renderScanScope();
       ui.renderRoots(rootHandlers);
       ui.openOverlay('settingsOverlay');
     });
@@ -1703,10 +1848,18 @@
   function renderLibrary() {
     const roots = Object.values(store.state.roots).filter(Boolean);
     const entries = store.state.entries;
+    const byRoot = new Map();
+    for (const e of entries) {
+      if (!e.rootPath) continue;
+      let rec = byRoot.get(e.rootPath);
+      if (!rec) { rec = { count: 0, size: 0, kinds: new Set() }; byRoot.set(e.rootPath, rec); }
+      rec.count++; rec.size += e.size || 0; rec.kinds.add(e.kind);
+    }
     const rootCards = roots.map((root) => {
-      const files = entries.filter((e) => e.rootPath === root.path);
-      const size = files.reduce((s, e) => s + (e.size || 0), 0);
-      const kinds = new Set(files.map((e) => e.kind));
+      const rec = byRoot.get(root.path) || { count: 0, size: 0, kinds: new Set() };
+      const files = { length: rec.count };
+      const size = rec.size;
+      const kinds = rec.kinds;
       return `<div class="root-card" data-root="${esc(root.id)}">
         <button class="icon-btn tiny rc-remove" data-root-remove="${esc(root.path)}" title="Stop indexing">${icon('close', { size: 12 })}</button>
         <div class="rc-top"><span class="rc-ic">${icon('drive', { size: 18 })}</span><div style="min-width:0"><b>${esc(root.name)}</b><small>${esc(root.path)}</small></div></div>
@@ -1764,6 +1917,23 @@
   async function indexFolders() {
     if (window.nova?.isDesktop) {
       const folders = await window.nova.pickFolders();
+      if (!folders.length) return;
+      const scope = store.state.settings.scanScope;
+      if (scope === 'folders' || !scope) {
+        // Indexing a folder while in (or entering) folders scope makes it a
+        // chosen folder: persist, tell the shell, scan just the new paths.
+        const before = store.state.settings.scanPaths || [];
+        const merged = search.addScanPaths(before, folders);
+        const added = merged.filter((p) => !before.includes(p));
+        store.setScanScope('folders', merged);
+        state.scopeChoice = false;
+        await NS.bootstrap.pushScanScope();
+        renderScanScope();
+        renderHero();
+        if (added.length) await NS.bootstrap.scanPaths(added);
+        else ui.toast('That folder is already indexed', 'info', 'check');
+        return;
+      }
       for (const folder of folders) {
         const stop = ui.toast(`Scanning <b>${esc(pathName(folder) || folder)}</b>…`, 'info', 'refresh', 120000);
         const result = await window.nova.scanFolder(folder);
@@ -1781,6 +1951,12 @@
         if (dir) {
           await ingestDirectoryHandle(dir, { rescan: false });
           state.fsRoots.set(dir.name, dir);
+          if (!store.state.settings.scanScope) {
+            store.setScanScope('folders', search.addScanPaths(store.state.settings.scanPaths, [dir.name]));
+            state.scopeChoice = false;
+            renderScanScope();
+            renderHero();
+          }
           return;
         }
       } catch (err) {
@@ -1857,6 +2033,7 @@
     const fresh = entries.filter((e) => !known.has(e.path) || e.kind === 'folder');
     const kept = store.state.entries.filter((e) => !(e.root === rootName && e.source === 'browser'));
     store.state.entries = kept.concat(fresh);
+    noteEntriesChanged(null);
     store.persist(true);
     runSearch();
     renderHero();
@@ -1886,60 +2063,100 @@
   function ingestNativeScan(folder, result) {
     const rootName = folder === 'This PC' ? 'This PC' : (pathName(folder) || folder);
     const rawEntries = (result && result.entries) || [];
+    let fileCount = 0;
+    for (const raw of rawEntries) {
+      if (!raw.isDir && raw.kind !== 'folder') fileCount++;
+      // Stamp in place — spreading 500k entries into copies is pure GC lag.
+      if (!raw.root) raw.root = rootName;
+      if (!raw.rootPath) raw.rootPath = folder;
+      raw.source = 'native';
+    }
     store.addRoot(folder, {
       name: rootName, source: 'native',
-      count: rawEntries.filter((e) => !e.isDir && e.kind !== 'folder').length,
+      count: fileCount,
       lastIndexed: Date.now(),
     });
-    const mapped = rawEntries.map((raw) => ({
-      ...raw,
-      root: raw.root || rootName,
-      rootPath: raw.rootPath || folder,
-      source: 'native',
-    }));
     // Merge whole — no cap, no slicing. Existing stars/tags survive.
-    const { added } = store.upsertEntries(mapped);
+    const delta = store.upsertEntries(rawEntries, { deltas: true });
+    noteEntriesChanged(delta);
     store.state.lastScan = Date.now();
     store.persist(true);
     runSearch();
     renderHero();
     refreshMeta();
-    renderScopes();
-    renderFilterBar();
     if (state.view === 'library') renderLibrary();
     warmIndex();
     if (!result.quiet) {
       ui.toast(`Indexed <b>${fmtNum(store.state.entries.length)}</b> entries from ${esc(rootName)}${result.took ? ` · ${fmtTime(result.took)}` : ''}`, 'good', 'check');
     }
-    return added;
+    return delta.added;
   }
 
-  /* Streamed batch during a scan: merge + live-refresh, keep query/selection. */
+  /* Streamed batches during a scan: merge immediately (O(batch) via the
+     cached path map + incremental stats), but coalesce ALL UI refresh to
+     ~3/sec. The old path ran a full search + status render per batch. */
   let batchTimer = null;
+  let batchDirty = false;
   function ingestBatch(entries, rootLabel) {
     if (!entries || !entries.length) return;
-    store.upsertEntries(entries.map((raw) => ({
-      ...raw, root: raw.root || rootLabel || 'This PC',
-      rootPath: raw.rootPath || rootLabel || 'This PC', source: raw.source || 'native',
-    })));
+    for (const raw of entries) {
+      if (!raw.root) raw.root = rootLabel || 'This PC';
+      if (!raw.rootPath) raw.rootPath = rootLabel || 'This PC';
+      if (!raw.source) raw.source = 'native';
+    }
+    const delta = store.upsertEntries(entries, { deltas: true });
+    noteEntriesChanged(delta);
+    batchDirty = true;
     if (batchTimer) return;
     batchTimer = setTimeout(() => {
       batchTimer = null;
-      runSearch();
+      if (!batchDirty) return;
+      batchDirty = false;
+      // Results view: refresh matches (throttled). Hero: counts only —
+      // no full search/sort while the user is just watching it index.
+      if (refs.app.dataset.mode === 'results') runSearch();
+      else refreshMeta();
       refreshIndexStatus();
-    }, 350);
+    }, 320);
   }
 
   function finishIndexing(rootLabel) {
-    store.addRoot(rootLabel || 'This PC', { name: rootLabel || 'This PC', source: 'native', lastIndexed: Date.now() });
+    if (batchTimer) { clearTimeout(batchTimer); batchTimer = null; }
+    batchDirty = false;
+    const label = rootLabel || 'This PC';
+    store.addRoot(label, {
+      name: label === 'This PC' ? 'This PC' : (pathName(label) || label),
+      source: 'native', lastIndexed: Date.now(),
+      count: store.state.entries.length,
+    });
     store.state.lastScan = Date.now();
     store.persist(true);
-    runSearch(); renderHero(); refreshMeta(); renderFilterBar();
+    runSearch(); renderHero(); refreshMeta(); renderScanScope();
+    if (state.view === 'library') renderLibrary();
+    warmIndex();
   }
 
-  /* Watcher: add/rename/delete applied live; query + selection preserved. */
+  /* Watcher: bursts coalesce into one apply + one refresh. Query/selection
+     preserved. Scan-progress batches are ingested ONLY when no bootstrap
+     scan session owns them (previously both listeners ingested every
+     batch — every scan paid double merge work). */
   let watcherStarted = false;
   let statusPoll = null;
+  let watcherQueue = [];
+  let watcherTimer = null;
+  function flushWatcherQueue() {
+    watcherTimer = null;
+    if (!watcherQueue.length) return;
+    const events = watcherQueue;
+    watcherQueue = [];
+    const delta = search.applyIndexEvent(store.state.entries, events, (n) => NS.describe(n).kind);
+    if (!delta.changed) return;
+    noteEntriesChanged(delta);
+    store.persist();
+    if (refs.app.dataset.mode === 'results') runSearch();
+    else refreshMeta();
+    refreshIndexStatus();
+  }
   function startWatcher() {
     if (watcherStarted || !window.nova?.isDesktop) return;
     watcherStarted = true;
@@ -1948,38 +2165,49 @@
       window.nova.onIndexChanged((event) => {
         gotEvent = true;
         state.watching = true;
-        const { changed } = search.applyIndexEvent(store.state.entries, event, (n) => NS.describe(n).kind);
-        if (changed) {
-          store.persist();
-          runSearch();
-          refreshIndexStatus();
-        }
+        watcherQueue.push(event);
+        if (!watcherTimer) watcherTimer = setTimeout(flushWatcherQueue, 250);
       });
     }
     if (window.nova.onScanProgress) {
       window.nova.onScanProgress((prog) => {
+        if (state.scanSession) return; // bootstrap owns this scan's batches
         if (prog.entries && prog.entries.length) ingestBatch(prog.entries, prog.root || 'This PC');
         if (!prog.done) setIndexing(true, Math.max(prog.count || 0, store.state.entries.length));
         else { setIndexing(false); finishIndexing(prog.root || 'This PC'); }
       });
     }
-    // Fallback: if event listening silently failed, poll index_status.
+    // Fallback: if event listening silently failed, poll index_status
+    // gently. A count mismatch reloads the index once — never per poll
+    // while a scan is already streaming the truth in.
     setTimeout(() => {
       if (gotEvent || !window.nova.indexStatus) return;
+      let reloading = false;
       statusPoll = setInterval(async () => {
+        if (document.hidden || reloading) return;
         const st = await window.nova.indexStatus().catch(() => null);
         if (!st || !st.ok) return;
+        if (st.rootCounts) setRootCounts(st.rootCounts);
         const count = st.count != null ? st.count : st.indexed;
-        if (count != null && count !== store.state.entries.length && !state.indexing) {
-          const loaded = await window.nova.loadIndex().catch(() => null);
-          if (loaded && loaded.entries && loaded.entries.length) {
-            ingestNativeScan('This PC', { ...loaded, quiet: true });
-          }
+        if (count != null && count !== store.state.entries.length && !state.indexing && !state.scanSession) {
+          reloading = true;
+          try {
+            const loaded = await window.nova.loadIndex().catch(() => null);
+            if (loaded && loaded.entries && loaded.entries.length) {
+              ingestNativeScan('This PC', { ...loaded, quiet: true });
+            }
+          } finally { reloading = false; }
         }
         if (st.paused != null) state.paused = !!st.paused;
         refreshIndexStatus();
-      }, 8000);
+      }, 15000);
     }, 4000);
+  }
+
+  function setRootCounts(counts) {
+    if (!counts || typeof counts !== 'object') return;
+    state.rootCounts = counts;
+    renderScanScope();
   }
 
   async function ingestFileList(files, rootLabel) {
@@ -2031,6 +2259,7 @@
     const known = new Set(store.state.entries.map((e) => e.path));
     const fresh = entries.filter((e) => !known.has(e.path));
     store.state.entries.push(...fresh);
+    noteEntriesChanged(null);
     store.persist(true);
     runSearch();
     renderHero();
@@ -2123,6 +2352,7 @@
 
   function removeRoot(path) {
     const result = store.removeRoot(path);
+    noteEntriesChanged(null);
     runSearch();
     renderHero();
     refreshMeta();
@@ -2336,6 +2566,182 @@
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
+     Scan scope: all drives vs chosen folders
+     ═══════════════════════════════════════════════════════════════════════ */
+  let scopeCountsCache = { key: '', counts: [] };
+  function scanPathCounts(paths) {
+    // Shell-reported counts win; otherwise compute once per index version.
+    const fromShell = paths.map((p) => state.rootCounts[p]);
+    if (fromShell.every((c) => c != null)) return fromShell;
+    if (state.indexing) return paths.map((p, i) => (fromShell[i] != null ? fromShell[i] : null));
+    const key = `${store.indexVersion}|${paths.join('|')}`;
+    if (scopeCountsCache.key !== key) {
+      scopeCountsCache = { key, counts: search.countUnderPaths(store.state.entries, paths) };
+    }
+    return paths.map((p, i) => (fromShell[i] != null ? fromShell[i] : scopeCountsCache.counts[i]));
+  }
+
+  function renderScanScope() {
+    const seg = document.getElementById('setScanScope');
+    if (!seg) return;
+    const scope = store.state.settings.scanScope;
+    const paths = store.state.settings.scanPaths || [];
+    const isDesktop = !!window.nova?.isDesktop;
+    seg.querySelectorAll('[data-scan-scope]').forEach((btn) => {
+      const val = btn.dataset.scanScope;
+      btn.classList.toggle('active', scope === val);
+      btn.setAttribute('aria-pressed', scope === val ? 'true' : 'false');
+      if (val === 'all' && !isDesktop) {
+        btn.disabled = true;
+        btn.title = 'A browser cannot scan a whole PC — use the Nova desktop app for all drives';
+      }
+    });
+    const note = document.getElementById('scanScopeNote');
+    if (note) {
+      note.textContent = !scope
+        ? 'Choose what Nova indexes. Nothing scans until you pick.'
+        : scope === 'all'
+          ? 'Nova indexes every fixed drive. On a huge PC this is the heavy option — chosen folders are lighter.'
+          : paths.length
+            ? 'Nova indexes only these folders. Everything else on the PC is left alone.'
+            : 'No folders chosen yet — add one and Nova indexes only that.';
+    }
+    const list = document.getElementById('scanPathList');
+    if (list) {
+      if (!paths.length) {
+        list.innerHTML = '<div class="root-empty">No chosen folders yet.</div>';
+      } else {
+        const counts = scanPathCounts(paths);
+        list.innerHTML = paths.map((p, i) => `
+          <div class="root-line scan-path-line">
+            <span class="rl-ic" data-icon="folder"></span>
+            <span class="rl-text"><b>${esc(pathName(p) || p)}</b><small>${esc(p)}</small></span>
+            <span class="rl-meta">${state.indexing && counts[i] == null ? 'Indexing…' : counts[i] != null ? `${fmtNum(counts[i])} files` : 'Not scanned yet'}</span>
+            <button class="icon-btn tiny" data-scan-path-remove="${esc(p)}" title="Stop indexing this folder" aria-label="Remove ${esc(p)}">${icon('close', { size: 12 })}</button>
+          </div>`).join('');
+        ui.paintIcons(list);
+      }
+    }
+    const addBtn = document.getElementById('btnAddScanPath');
+    if (addBtn) {
+      addBtn.disabled = scope === 'all';
+      addBtn.title = scope === 'all'
+        ? 'Switch to Choose folders first — then add the folders Nova should index'
+        : 'Add a folder for Nova to index';
+    }
+  }
+
+  function bindScanScope() {
+    const seg = document.getElementById('setScanScope');
+    if (!seg || seg._novaBound) return;
+    seg._novaBound = true;
+    seg.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-scan-scope]');
+      if (!btn || btn.disabled) return;
+      applyScanScope(btn.dataset.scanScope);
+    });
+    document.getElementById('btnAddScanPath')?.addEventListener('click', () => chooseScanFolders());
+    document.getElementById('scanPathList')?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-scan-path-remove]');
+      if (btn) removeScanPathUI(btn.dataset.scanPathRemove);
+    });
+  }
+
+  function showScopeChoice() {
+    state.scopeChoice = true;
+    if (state.view !== 'search') setView('search', { keepQuery: true, silent: true });
+    renderHero();
+    refreshMeta();
+  }
+
+  /**
+   * Switch scope. folders: persist + tell the shell (stops any all-drive
+   * scan) + prune the in-memory index to the chosen paths + scan them.
+   * all: persist + tell the shell + start a gentle all-drives scan.
+   * Switching to folders with no paths asks for folders first and changes
+   * nothing if the picker is cancelled (never prune to an empty index
+   * by accident).
+   */
+  async function applyScanScope(scope, opts = {}) {
+    const prevScope = store.state.settings.scanScope;
+    let paths = opts.paths || store.state.settings.scanPaths || [];
+    if (scope === 'folders' && !paths.length && !opts.allowEmpty) {
+      await chooseScanFolders({ firstRun: !prevScope });
+      return;
+    }
+    store.setScanScope(scope, paths);
+    paths = store.state.settings.scanPaths;
+    state.scopeChoice = false;
+    await NS.bootstrap.pushScanScope();
+    if (scope === 'folders') {
+      const delta = search.pruneToScanPaths(store.state.entries, paths);
+      if (delta.removed) noteEntriesChanged(delta);
+      // The whole-PC root no longer describes the index.
+      delete store.state.roots[store.snapshotId('This PC')];
+      for (const p of paths) store.addRoot(p, { name: pathName(p) || p, source: 'native' });
+      store.persist(true);
+      renderScanScope(); renderHero(); runSearch(); refreshMeta();
+      ui.renderRoots(rootHandlers);
+      const toScan = opts.scanPaths || paths;
+      if (toScan.length && opts.scan !== false && window.nova?.isDesktop) {
+        NS.bootstrap.scanPaths(toScan);
+      } else if (toScan.length && opts.scan !== false && !window.nova?.isDesktop) {
+        ui.toast('Folders chosen — index one to start searching it', 'info', 'folder');
+      }
+    } else {
+      renderScanScope(); renderHero(); runSearch(); refreshMeta();
+      if (opts.scan !== false && window.nova?.isDesktop) NS.bootstrap.scanThisPc();
+    }
+  }
+
+  /** Native folder picker -> add to chosen paths (entering folders scope). */
+  async function chooseScanFolders(opts = {}) {
+    if (!window.nova?.isDesktop) {
+      // Browser: the existing folder-grant flow is the picker.
+      await indexFolders();
+      renderScanScope();
+      return;
+    }
+    const picked = await window.nova.pickFolders().catch(() => []);
+    if (!picked || !picked.length) return; // cancelled: change nothing
+    const before = store.state.settings.scanPaths || [];
+    const merged = search.addScanPaths(before, picked);
+    const added = merged.filter((p) => !before.includes(p));
+    if (!added.length && store.state.settings.scanScope === 'folders') {
+      ui.toast('That folder is already chosen', 'info', 'check');
+      return;
+    }
+    await applyScanScope('folders', { paths: merged, scanPaths: added.length ? added : merged });
+  }
+
+  async function removeScanPathUI(path) {
+    const paths = search.removeScanPath(store.state.settings.scanPaths, path);
+    store.setScanScope('folders', paths);
+    await NS.bootstrap.pushScanScope();
+    const delta = search.pruneToScanPaths(store.state.entries, paths);
+    if (delta.removed) noteEntriesChanged(delta);
+    delete store.state.roots[store.snapshotId(path)];
+    store.persist(true);
+    renderScanScope(); renderHero(); runSearch(); refreshMeta();
+    ui.renderRoots(rootHandlers);
+    ui.toast(`Stopped indexing ${esc(pathName(path) || path)}`, 'info', 'folder');
+  }
+
+  /* Rescan respects the chosen scope — never silently whole-PC. */
+  function rescanInScope() {
+    const scope = store.state.settings.scanScope;
+    const paths = store.state.settings.scanPaths || [];
+    if (scope === 'folders') {
+      if (paths.length && window.nova?.isDesktop) { NS.bootstrap.scanPaths(paths); return true; }
+      chooseScanFolders();
+      return true;
+    }
+    if (scope === 'all' && window.nova?.isDesktop) { NS.bootstrap.scanThisPc(); return true; }
+    if (!scope) { showScopeChoice(); return true; }
+    return false;
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════════
      Status bar + index controls + update check
      ═══════════════════════════════════════════════════════════════════════ */
   async function setPaused(paused) {
@@ -2364,11 +2770,12 @@
 
   function bindIndexControls() {
     document.getElementById('btnIndexPc')?.addEventListener('click', () => {
-      if (window.nova?.isDesktop) NS.bootstrap.scanThisPc();
+      // Explicit "Index this PC" = choosing all drives.
+      if (window.nova?.isDesktop) applyScanScope('all');
       else { ui.toast('Indexing this PC needs the desktop app — pick a folder here', 'info', 'drive'); indexFolders(); }
     });
     document.getElementById('btnRescan')?.addEventListener('click', async () => {
-      if (window.nova?.isDesktop) { NS.bootstrap.scanThisPc(); return; }
+      if (window.nova?.isDesktop) { rescanInScope(); return; }
       const n = await NS.bootstrap.refreshKnownFolders();
       ui.toast(n ? `Rescanned ${n} folder${n === 1 ? '' : 's'}` : 'Nothing to rescan yet — index a folder first', n ? 'good' : 'info', 'refresh');
     });
@@ -2439,21 +2846,22 @@
     { id: 'layout', title: 'Toggle list / grid', sub: 'Switch result layout', icon: 'grid', key: `${modKey}1`, run: () => { state.layout = state.layout === 'list' ? 'grid' : 'list'; store.setSettings({ layout: state.layout }); $$('.results-tools [data-layout]').forEach((b) => b.classList.toggle('active', b.dataset.layout === state.layout)); if (state.run) renderResults(state.run); } },
     { id: 'theme', title: 'Toggle theme', sub: 'Dark ↔ light', icon: 'moon', key: `${modKey}⇧L`, run: () => { store.setSettings({ theme: document.documentElement.dataset.theme === 'light' ? 'dark' : 'light' }); applyTheme(); } },
     { id: 'filters', title: 'Open filters', sub: 'Size, dates and flags', icon: 'filter', key: `${modKey}F`, run: () => { syncFilterPopover(); ui.togglePopover('filterPop', refs.btnFilters); } },
-    { id: 'settings', title: 'Open settings', sub: 'Appearance, search and privacy', icon: 'settings', key: `${modKey},`, run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); } },
+    { id: 'settings', title: 'Open settings', sub: 'Appearance, search and privacy', icon: 'settings', key: `${modKey},`, run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); } },
     { id: 'shortcuts', title: 'Keyboard shortcuts', sub: 'The full map', icon: 'command', key: '?', run: () => ui.openOverlay('shortcutsOverlay') },
     { id: 'history', title: 'Clear search history', sub: 'Wipe local history and recent views', icon: 'history', run: () => { store.clearHistory(); ui.toast('History cleared', 'good', 'history'); } },
-    { id: 'rescan', title: 'Rescan this PC', sub: 'Re-walk every indexed drive and folder', icon: 'refresh', run: async () => {
-      if (window.nova?.isDesktop && window.nova.scanComputer) { NS.bootstrap.scanThisPc(); return; }
+    { id: 'rescan', title: 'Rescan', sub: 'Re-walk what Nova indexes (all drives or chosen folders)', icon: 'refresh', run: async () => {
+      if (window.nova?.isDesktop) { rescanInScope(); return; }
       const n = await NS.bootstrap.refreshKnownFolders();
       ui.toast(n ? `Rescanned ${n} folder${n === 1 ? '' : 's'}` : 'Index a folder first — there is nothing to rescan yet', n ? 'good' : 'info', 'refresh');
     } },
     { id: 'bookmarks', title: 'Saved searches', sub: 'Bookmarks and search history', icon: 'bookmark', run: () => { renderBookmarks(); ui.togglePopover('bookmarksPop', document.getElementById('btnBookmarks')); } },
     { id: 'syntax', title: 'Search syntax', sub: 'ext: size: dm: path: regex: and more', icon: 'syntax', key: `${modKey}/`, run: () => ui.togglePopover('syntaxPop', document.getElementById('btnSyntax')) },
     { id: 'pause', title: 'Pause / resume indexing', sub: 'Search keeps working either way', icon: 'pause', run: () => setPaused(!state.paused) },
-    { id: 'update', title: 'Check for updates', sub: 'Real latest release from GitHub', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); ui.openOverlay('settingsOverlay'); checkForUpdates('updateStatus'); } },
+    { id: 'update', title: 'Check for updates', sub: 'Real latest release from GitHub', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.openOverlay('settingsOverlay'); checkForUpdates('updateStatus'); } },
     { id: 'recent', title: 'Recently opened', sub: 'Files you opened from Nova', icon: 'history', run: () => { state.scope = 'recent'; renderScopes(); renderFilterBar(); runSearch(); } },
     { id: 'clear', title: 'Clear the index', sub: 'Forget every indexed file and folder', icon: 'trash', run: () => {
       store.clearAll();
+      noteEntriesChanged(null);
       runSearch(); renderHero(); refreshMeta(); renderScopes();
       if (state.view === 'library') renderLibrary();
       ui.toast('Index cleared — this PC holds nothing until you index again', 'info', 'trash');
@@ -2463,8 +2871,12 @@
   let paletteItems = [];
   let paletteIndex = 0;
 
+  let paletteTimer = null;
   function bindPalette() {
-    refs.paletteInput.addEventListener('input', () => renderPalette());
+    refs.paletteInput.addEventListener('input', () => {
+      clearTimeout(paletteTimer);
+      paletteTimer = setTimeout(renderPalette, 60);
+    });
     refs.paletteInput.addEventListener('keydown', (ev) => {
       if (ev.key === 'ArrowDown') { ev.preventDefault(); movePalette(1); }
       else if (ev.key === 'ArrowUp') { ev.preventDefault(); movePalette(-1); }
@@ -2492,7 +2904,7 @@
     const nq = search.normalize(q);
     const cmds = COMMANDS.filter((c) => !nq || search.normalize(c.title + ' ' + c.sub).includes(nq));
     const files = q
-      ? search.run(store.state.entries, q, { sort: 'date' }).results.slice(0, 5)
+      ? search.run(store.state.entries, q, { sort: 'date', limit: 5 }).results
       : (state.run?.results || []).slice(0, 5);
     paletteItems = [
       ...cmds.map((c) => ({ type: 'cmd', title: c.title, sub: c.sub, icon: c.icon, key: c.key, run: c.run })),
@@ -2571,7 +2983,7 @@
 
       if (mod && key === 'k' && !ev.shiftKey) { ev.preventDefault(); openPalette(); return; }
       if (mod && ev.key === '/') { ev.preventDefault(); ui.togglePopover('syntaxPop', document.getElementById('btnSyntax')); return; }
-      if (mod && ev.key === ',') { ev.preventDefault(); ui.resetSettingsForm(); syncIndexOptionFields(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); return; }
+      if (mod && ev.key === ',') { ev.preventDefault(); ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); return; }
       if (mod && key === 'o') { ev.preventDefault(); indexFolders(); return; }
       if (mod && key === 'i' && !ev.shiftKey) { ev.preventDefault(); refs.fileInput.click(); return; }
       if (mod && key === 'f') { ev.preventDefault(); if (state.view === 'search' && $('#app').dataset.mode === 'hero') { applyQuery(''); } syncFilterPopover(); ui.togglePopover('filterPop', refs.btnFilters); return; }
@@ -2668,7 +3080,7 @@
     ui.initSettings({
       applyTheme,
       applyDensity,
-      refresh: () => { runSearch(); renderHero(); refreshMeta(); },
+      refresh: () => { noteEntriesChanged(null); runSearch(); renderHero(); refreshMeta(); renderScanScope(); },
       indexFolders,
       settingChanged: (key) => {
         if (key === 'reducedMotion') applyDensity();
@@ -2698,11 +3110,13 @@
     indexFolders, importFiles, refreshMeta, renderLibrary, boot,
     ingestFiles: (files, label) => ingestFileList(files, label || 'Folder'),
     ingestBatch, finishIndexing, startWatcher, setIndexing, refreshIndexStatus,
-    afterIndexRestore: () => { runSearch(); renderHero(); refreshMeta(); renderFilterBar(); warmIndex(); },
+    renderScanScope, showScopeChoice, applyScanScope, chooseScanFolders, setRootCounts,
+    setScanSession: (on) => { state.scanSession = !!on; },
+    afterIndexRestore: () => { noteEntriesChanged(null); runSearch(); renderHero(); refreshMeta(); renderFilterBar(); warmIndex(); },
     ingestNativeScan: (label, result) => {
       // Accept a synthetic folder label so whole-PC scans reuse the same mapper.
       ingestNativeScan(label, result);
-      return result.entries.length;
+      return (result.entries || []).length;
     },
     scanThisPc: () => (NS.bootstrap ? NS.bootstrap.scanThisPc() : null),
     refreshFolders: refreshDirectoryRoots,

@@ -1,6 +1,18 @@
 //! Live filesystem watching: adds, renames and deletes update the index
 //! without a rescan. A rename is reported as remove(old) + add(new), for
 //! files and for whole folders (children included).
+//!
+//! Storm discipline (v2.0.1): whole-drive watching on Windows delivers
+//! a constant stream of Temp/AppData/cache events Nova never indexes.
+//! Those are dropped in the notify callback (junk/hidden segments),
+//! survivors accumulate in a deduplicating pending set with a hard cap
+//! (overflow is flagged in status instead of growing memory), and the
+//! debounce thread in lib.rs coalesces ~800 ms of quiet before diffing.
+//! Diffing itself is single-pass: one retain for all removals (the old
+//! code rescanned the whole index, allocating per key, for every
+//! deleted path), and a known directory's modify event no longer
+//! re-walks its whole subtree (children get their own events; only a
+//! newly-appearing directory — rename/move-in — is collected fully).
 
 use crate::model::*;
 use crate::scan::collect_subtree;
@@ -11,12 +23,17 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::Arc;
 
+/// Cap on deduplicated pending watcher paths. Beyond this, events are
+/// dropped and `watch_overflow` is set so status can tell the frontend
+/// a rescan is advisable, instead of unbounded memory growth.
+pub const MAX_PENDING_PATHS: usize = 200_000;
+
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct IndexChanged {
-    pub added: Vec<Entry>,
+    pub added: Vec<Arc<Entry>>,
     pub removed: Vec<String>,
-    pub modified: Vec<Entry>,
+    pub modified: Vec<Arc<Entry>>,
 }
 
 impl IndexChanged {
@@ -25,21 +42,53 @@ impl IndexChanged {
     }
 }
 
-/// Start (or restart) the recursive watcher on `roots`. Changed paths are
-/// sent into `tx`; debouncing/diffing happens on the receiving thread.
-/// Failure to watch a root is non-fatal (the index still works, it just
-/// will not live-update for that root) and is reported in the return value.
+/// Start (or restart) the recursive watcher on `roots`. Changed paths
+/// are filtered and accumulated into `shared.watch_pending`; `tx` is
+/// only a wake-up signal for the debounce thread. Failure to watch a
+/// root is non-fatal (the index still works, it just will not
+/// live-update for that root) and is reported in the return value.
 pub fn start_watcher(
     shared: &Arc<Shared>,
     roots: &[String],
-    tx: Sender<Vec<PathBuf>>,
+    tx: Sender<()>,
 ) -> Result<(), String> {
-    let tx_cb = tx.clone();
+    let shared_cb = Arc::clone(shared);
+    let roots_cb: Vec<String> = roots.to_vec();
     let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
-        if let Ok(event) = res {
-            if !event.paths.is_empty() {
-                let _ = tx_cb.send(event.paths);
+        let Ok(event) = res else { return };
+        if event.paths.is_empty() {
+            return;
+        }
+        // Snapshot the two filter bools cheaply; roots are fixed for
+        // this watcher's lifetime (restarted on scope change).
+        let opts = {
+            let inner = shared_cb.read();
+            IndexOptions {
+                include_hidden: inner.options.include_hidden,
+                include_system: inner.options.include_system,
+                ..Default::default()
             }
+        };
+        let mut pending = shared_cb
+            .watch_pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut added_any = false;
+        for path in event.paths {
+            if is_junk_path(&path, &roots_cb, &opts) {
+                continue;
+            }
+            if pending.len() >= MAX_PENDING_PATHS {
+                shared_cb
+                    .watch_overflow
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                continue;
+            }
+            added_any |= pending.insert(path);
+        }
+        drop(pending);
+        if added_any {
+            let _ = tx.send(());
         }
     })
     .map_err(|e| e.to_string())?;
@@ -72,69 +121,169 @@ pub fn stop_watcher(shared: &Arc<Shared>) {
     inner.watching = false;
 }
 
+/// Take all pending changed paths (debounce thread side).
+pub fn drain_pending(shared: &Arc<Shared>) -> Vec<PathBuf> {
+    let mut pending = shared
+        .watch_pending
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    pending.drain().collect()
+}
+
+/// Sort + dedupe a path batch (watcher coalescing unit).
+pub fn dedupe_paths(mut paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
 /// Diff a batch of changed paths against the index, update the index, and
 /// return what changed. Pure with respect to events: it looks at what
 /// exists on disk now, so add / rename (old gone + new present) / delete
 /// all fall out of the same logic regardless of OS event flavour.
 pub fn process_changed_paths(shared: &Arc<Shared>, paths: &[PathBuf]) -> IndexChanged {
-    let opts = shared.read().options.clone();
+    let (opts, roots) = {
+        let inner = shared.read();
+        (inner.options.clone(), inner.roots.clone())
+    };
     let mut changed = IndexChanged::default();
-    let mut seen: HashSet<String> = HashSet::new();
-    let unique: Vec<PathBuf> = paths
-        .iter()
-        .filter(|p| seen.insert(path_string(p)))
-        .cloned()
+    let unique = dedupe_paths(paths.to_vec());
+
+    // Filter junk and out-of-scope paths before any index work: a
+    // deleted temp file must not trigger an index scan.
+    let scope_folders = opts.scope_is_folders();
+    let unique: Vec<PathBuf> = unique
+        .into_iter()
+        .filter(|p| {
+            if is_junk_path(p, &roots, &opts) {
+                return false;
+            }
+            if scope_folders {
+                let s = path_string(p);
+                if !opts.scope_paths.iter().any(|r| path_under(&s, r)) {
+                    return false;
+                }
+            }
+            true
+        })
         .collect();
 
-    // Pass 1: paths that no longer exist -> removals (including every
-    // indexed child when a folder was deleted or renamed away).
-    for path in &unique {
-        if std::fs::symlink_metadata(path).is_ok() {
-            continue;
-        }
-        let gone = path_string(path);
-        let mut inner = shared.write();
-        let doomed: Vec<String> = inner
-            .entries
-            .keys()
-            .filter(|k| path_under(k, &gone))
-            .cloned()
-            .collect();
-        for key in doomed {
-            inner.entries.remove(&key);
-            changed.removed.push(key);
+    // Partition gone vs existing with one metadata call per path.
+    let mut gone: Vec<String> = Vec::new();
+    let mut existing: Vec<(PathBuf, std::fs::Metadata)> = Vec::new();
+    for path in unique {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) => existing.push((path, meta)),
+            Err(_) => gone.push(path_string(&path)),
         }
     }
 
-    // Pass 2: paths that exist -> additions / modifications. A folder
-    // brings its whole subtree (rename-in / move-in of a folder).
-    for path in &unique {
-        let Some(entry) = entry_for_path(path) else {
-            continue;
-        };
-        if is_excluded(
-            path,
-            &entry.name,
-            entry.is_dir,
-            1,
-            &match std::fs::symlink_metadata(path) {
-                Ok(m) => m,
-                Err(_) => continue,
-            },
-            &opts,
-        ) {
+    // Removals: single retain pass over the index for ALL gone paths
+    // (including every indexed child of a deleted/renamed folder).
+    if !gone.is_empty() {
+        // Drop gone paths already covered by a shorter gone ancestor.
+        gone.sort_by_key(|g| g.len());
+        let mut roots_gone: Vec<String> = Vec::new();
+        for g in gone {
+            if !roots_gone.iter().any(|r| path_under(&g, r)) {
+                roots_gone.push(g);
+            }
+        }
+        let mut inner = shared.write();
+        if roots_gone.len() <= 32 {
+            inner.entries.retain(|key, _| {
+                if roots_gone.iter().any(|g| path_under(key, g)) {
+                    changed.removed.push(key.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        } else {
+            // Many deletions: ancestor-set lookup per entry instead of
+            // O(entries x gone) prefix scans. Ancestors are normalized
+            // into a reused buffer (no per-entry allocation).
+            let gone_set: HashSet<String> = roots_gone.iter().map(|g| norm_path(g)).collect();
+            let mut buf = String::new();
+            inner.entries.retain(|key, _| {
+                let bytes = key.as_bytes();
+                let mut hit = false;
+                // Check every ancestor prefix (and the full key).
+                let mut ends: Vec<usize> = bytes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, b)| **b == b'/' || **b == b'\\')
+                    .map(|(i, _)| i)
+                    .collect();
+                ends.push(bytes.len());
+                for end in ends {
+                    if end == 0 {
+                        continue;
+                    }
+                    buf.clear();
+                    buf.extend(
+                        key[..end]
+                            .chars()
+                            .map(|c| if c == '\\' { '/' } else { c.to_ascii_lowercase() }),
+                    );
+                    let trimmed = buf.trim_end_matches('/');
+                    if gone_set.contains(trimmed) {
+                        hit = true;
+                        break;
+                    }
+                }
+                if hit {
+                    changed.removed.push(key.clone());
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+    }
+
+    // Additions / modifications. A newly-appearing folder brings its
+    // whole subtree (rename-in / move-in); a known folder's modify
+    // event only refreshes itself (children arrive as own events) —
+    // re-walking known subtrees on every parent event was a storm cost.
+    // Nested new folders are collected once via their topmost ancestor.
+    let mut candidates: Vec<Arc<Entry>> = Vec::new();
+    let mut collected_dirs: Vec<String> = Vec::new();
+    for (path, meta) in &existing {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path_string(path));
+        // The root itself is not an entry; its children get own events.
+        // (Collecting a root event would re-walk the whole drive.)
+        let path_str = path_string(path);
+        if roots.iter().any(|r| path_under(r, &path_str) && path_under(&path_str, r)) {
             continue;
         }
-        let candidates = if entry.is_dir {
-            collect_subtree(path, &opts)
+        if is_excluded(path, &name, meta.is_dir(), 1, meta, &opts) {
+            continue;
+        }
+        if meta.is_dir() {
+            if collected_dirs.iter().any(|d| path_under(&path_str, d)) {
+                continue;
+            }
+            let known = shared.read().entries.contains_key(&path_str);
+            if known {
+                candidates.push(Arc::new(entry_from_named(path, meta, name)));
+            } else {
+                collected_dirs.push(path_str);
+                candidates.extend(collect_subtree(path, &opts));
+            }
         } else {
-            vec![entry]
-        };
+            candidates.push(Arc::new(entry_from_named(path, meta, name)));
+        }
+    }
+    if !candidates.is_empty() {
         let mut inner = shared.write();
         for cand in candidates {
             match inner.entries.get(&cand.path) {
                 None => {
-                    inner.entries.insert(cand.path.clone(), cand.clone());
+                    inner.entries.insert(cand.path.clone(), Arc::clone(&cand));
                     changed.added.push(cand);
                 }
                 Some(old) => {
@@ -142,7 +291,7 @@ pub fn process_changed_paths(shared: &Arc<Shared>, paths: &[PathBuf]) -> IndexCh
                         || old.modified != cand.modified
                         || old.is_dir != cand.is_dir
                     {
-                        inner.entries.insert(cand.path.clone(), cand.clone());
+                        inner.entries.insert(cand.path.clone(), Arc::clone(&cand));
                         changed.modified.push(cand);
                     }
                 }
@@ -170,17 +319,39 @@ mod tests {
         dir
     }
 
+    fn scan_into(shared: &Arc<Shared>, dir: &Path) {
+        let gen = shared.begin_scan();
+        scan_roots(
+            shared,
+            &[path_string(dir)],
+            &IndexOptions::default(),
+            gen,
+            |_, _, _| {},
+        );
+        shared.write().roots = vec![path_string(dir)];
+    }
+
+    #[test]
+    fn dedupe_paths_coalesces() {
+        let paths = vec![
+            PathBuf::from("/b"),
+            PathBuf::from("/a"),
+            PathBuf::from("/b"),
+            PathBuf::from("/a"),
+            PathBuf::from("/c"),
+        ];
+        assert_eq!(
+            dedupe_paths(paths),
+            vec![PathBuf::from("/a"), PathBuf::from("/b"), PathBuf::from("/c")]
+        );
+    }
+
     #[test]
     fn diff_add_rename_delete() {
         let dir = temp_dir("diff");
         std::fs::write(dir.join("a.txt"), b"a").unwrap();
         let shared = Shared::new();
-        scan_roots(
-            &shared,
-            &[path_string(&dir)],
-            &IndexOptions::default(),
-            |_, _, _| {},
-        );
+        scan_into(&shared, &dir);
         assert_eq!(shared.read().entries.len(), 1);
 
         // Add
@@ -228,30 +399,47 @@ mod tests {
                 .any(|e| e.name == "inside.txt" && e.path.contains("folder2")),
             "{ch:?}"
         );
+
+        // Junk/hidden churn is ignored entirely (no index scan, no emit).
+        let junk = dir.join(".cache").join("gone.tmp");
+        let ch = process_changed_paths(&shared, std::slice::from_ref(&junk));
+        assert!(ch.is_empty(), "{ch:?}");
+        std::fs::create_dir_all(dir.join(".cache")).unwrap();
+        std::fs::write(dir.join(".cache").join("x.tmp"), b"x").unwrap();
+        let ch = process_changed_paths(&shared, &[dir.join(".cache").join("x.tmp")]);
+        assert!(ch.is_empty(), "{ch:?}");
+
+        // A root event itself never re-walks the root.
+        let before = shared.read().entries.len();
+        let ch = process_changed_paths(&shared, std::slice::from_ref(&dir));
+        assert!(ch.is_empty(), "{ch:?}");
+        assert_eq!(shared.read().entries.len(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn watcher_integration_add_rename_delete() {
         // Real notify watcher on a temp dir: create, rename, delete a file
-        // and confirm each change is observed and diffed correctly.
+        // and confirm each change is observed via the pending set and
+        // diffed correctly.
         let dir = temp_dir("watch");
         let shared = Shared::new();
-        let (tx, rx) = mpsc::channel::<Vec<PathBuf>>();
+        shared.write().roots = vec![path_string(&dir)];
+        let (tx, rx) = mpsc::channel::<()>();
         start_watcher(&shared, &[path_string(&dir)], tx).expect("watcher starts");
         assert!(shared.read().watching);
-        // Give the OS watcher a moment to arm.
         std::thread::sleep(Duration::from_millis(300));
 
         let collect_until = |shared: &Arc<Shared>,
-                             rx: &mpsc::Receiver<Vec<PathBuf>>,
+                             rx: &mpsc::Receiver<()>,
                              want: &dyn Fn(&IndexChanged) -> bool|
          -> IndexChanged {
             let deadline = Instant::now() + Duration::from_secs(10);
             let mut all = IndexChanged::default();
             while Instant::now() < deadline {
                 match rx.recv_timeout(Duration::from_millis(500)) {
-                    Ok(paths) => {
+                    Ok(()) => {
+                        let paths = drain_pending(shared);
                         let ch = process_changed_paths(shared, &paths);
                         all.added.extend(ch.added);
                         all.removed.extend(ch.removed);
