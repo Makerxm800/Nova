@@ -1,0 +1,54 @@
+[package]
+name = "nova-search"
+version = "2.0.0"
+description = "Nova Search — fast, private, on-device file search"
+authors = ["Makerxm800"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[lib]
+name = "nova_search_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-global-shortcut = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ignore = "0.4"
+notify = "9"
+trash = "5"
+# ring TLS provider instead of ureq's default aws-lc: smaller, and aws-lc
+# needs NASM/CMake on Windows CI (including the i686 build).
+ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+arboard = "3"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Win32_Foundation",
+  "Win32_Storage_FileSystem",
+  "Win32_UI_Shell",
+] }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+
+# Keep the installer as small as honest. Nova will still be larger than
+# voidtools Everything's ~1.9 MB installer: Tauri ships a WebView2 bootstrapper
+# and a full UI. panic stays "unwind" (not "abort") so a plugin/watcher panic
+# cannot take the whole process down with it and catch_unwind keeps working.
+[profile.release]
+strip = true
+opt-level = "s"
+lto = true
+codegen-units = 1
+incremental = false

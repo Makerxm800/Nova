@@ -1,66 +1,21 @@
 {
   "name": "nova-search",
-  "version": "2.0.0-beta.4",
-  "description": "Nova Search — a private, on-device file search with real video and music players for Windows and macOS",
-  "main": "electron/main.cjs",
-  "author": "Nova",
+  "version": "2.0.0",
+  "description": "Nova Search \u2014 instant private file search for Windows, macOS and Linux",
+  "author": "Makerxm800",
   "license": "MIT",
+  "private": true,
+  "engines": {
+    "node": ">=22"
+  },
   "scripts": {
-    "start": "electron .",
     "dev": "node scripts/dev-server.cjs",
-    "dist": "electron-builder --publish never",
-    "dist:win": "electron-builder --win nsis --x64 --publish never",
-    "dist:mac": "electron-builder --mac dmg --publish never"
+    "test": "node --test tests/*.test.mjs",
+    "check": "node -e \"const{execFileSync}=require('node:child_process');const fs=require('node:fs');const files=[...fs.globSync('public/js/*.js'),...fs.globSync('scripts/*.{js,cjs}'),...fs.globSync('tests/**/*.{js,mjs,cjs}')];for(const f of files)execFileSync(process.execPath,['--check',f],{stdio:'inherit'});console.log('syntax checked '+files.length+' files')\"",
+    "build:standalone": "node scripts/build-standalone.js",
+    "tauri": "tauri"
   },
   "devDependencies": {
-    "electron": "^33.2.1",
-    "electron-builder": "^25.1.8"
-  },
-  "build": {
-    "appId": "com.nova.search",
-    "productName": "Nova Search",
-    "directories": {
-      "buildResources": "build"
-    },
-    "files": [
-      "electron/**/*",
-      "public/**/*",
-      "package.json"
-    ],
-    "win": {
-      "target": [
-        {
-          "target": "nsis",
-          "arch": [
-            "x64"
-          ]
-        }
-      ],
-      "icon": "public/assets/icon-512.png",
-      "artifactName": "Nova-Search-Setup-${version}.${ext}"
-    },
-    "nsis": {
-      "oneClick": false,
-      "perMachine": false,
-      "allowToChangeInstallationDirectory": true,
-      "createDesktopShortcut": true,
-      "createStartMenuShortcut": true,
-      "shortcutName": "Nova Search"
-    },
-    "mac": {
-      "target": [
-        {
-          "target": "dmg",
-          "arch": [
-            "universal"
-          ]
-        }
-      ],
-      "icon": "public/assets/icon-512.png",
-      "category": "public.app-category.utilities",
-      "artifactName": "Nova-Search-${version}-${arch}.${ext}",
-      "darkModeSupport": true
-    },
-    "artifactName": "Nova-Search-${version}-${os}-${arch}.${ext}"
+    "@tauri-apps/cli": "^2.13.1"
   }
 }

@@ -15,26 +15,39 @@
   const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
   const modKey = isMac ? '⌘' : 'Ctrl';
 
+  /* Scope rail (kept) + Everything-class filter bar (same real filters). */
   const SCOPES = [
     { id: 'everything', label: 'Everything', icon: 'layers', kinds: null },
+    { id: 'audio', label: 'Audio', icon: 'audio', kinds: ['audio'] },
+    { id: 'video', label: 'Video', icon: 'video', kinds: ['video'] },
     { id: 'images', label: 'Pictures', icon: 'image', kinds: ['image'] },
     { id: 'docs', label: 'Documents', icon: 'doc', kinds: ['doc', 'pdf', 'sheet', 'slide', 'text'] },
-    { id: 'media', label: 'Media', icon: 'video', kinds: ['video', 'audio'] },
-    { id: 'code', label: 'Code', icon: 'code', kinds: ['code', 'data'] },
+    { id: 'execs', label: 'Executables', icon: 'bolt', kinds: ['exec'] },
+    { id: 'folders', label: 'Folders', icon: 'folder', kinds: ['folder'] },
     { id: 'archives', label: 'Archives', icon: 'archive', kinds: ['archive'] },
+    { id: 'code', label: 'Code', icon: 'code', kinds: ['code', 'data'] },
+    { id: 'recent', label: 'Recent', icon: 'clock', kinds: null, recent: true },
     { id: 'models', label: 'Models', icon: 'cube', kinds: ['model'] },
     { id: 'disks', label: 'Disks', icon: 'drive', kinds: ['disk'] },
+    { id: 'design', label: 'Design', icon: 'design', kinds: ['design', 'font'] },
   ];
+  const FILTER_BAR = SCOPES.slice(0, 10);
 
   const SORTS = [
     { id: 'name', label: 'Name A → Z', icon: 'sort' },
     { id: 'nameDesc', label: 'Name Z → A', icon: 'sort' },
+    { id: 'path', label: 'Path A → Z', icon: 'folder' },
+    { id: 'pathDesc', label: 'Path Z → A', icon: 'folder' },
     { id: 'date', label: 'Newest first', icon: 'clock' },
     { id: 'dateAsc', label: 'Oldest first', icon: 'clock' },
     { id: 'size', label: 'Largest first', icon: 'gauge' },
     { id: 'sizeAsc', label: 'Smallest first', icon: 'gauge' },
-    { id: 'kind', label: 'Format', icon: 'grid' },
+    { id: 'kind', label: 'Format A → Z', icon: 'grid' },
+    { id: 'kindDesc', label: 'Format Z → A', icon: 'grid' },
+    { id: 'recent', label: 'Recently opened', icon: 'history' },
+    { id: 'runCount', label: 'Most opened', icon: 'flame' },
   ];
+  const COLUMN_SORTS = { name: ['name', 'nameDesc'], path: ['path', 'pathDesc'], kind: ['kind', 'kindDesc'], size: ['size', 'sizeAsc'], date: ['date', 'dateAsc'] };
 
   const state = {
     view: 'search',
@@ -48,7 +61,12 @@
     run: null,
     activeId: null,
     multi: new Set(),
-    renderLimit: 80,
+    toggles: { regex: false, caseSensitive: false, wholeWord: false, matchPath: true, ...(store.state.settings.searchToggles || {}) },
+    indexing: false,
+    indexCount: 0,
+    paused: !!(store.state.indexOptions && store.state.indexOptions.paused),
+    watching: false,
+    gridLimit: 240,
     lastTook: null,
     browserFiles: new Map(),
     fsRoots: new Map(),
@@ -87,17 +105,22 @@
     bindKeyboard();
     bindDrop();
     bindPalette();
+    bindSearchChrome();
+    bindStatusBar();
+    bindIndexControls();
     NS.preview.bindLightbox();
     renderHero();
     renderHistory();
     renderScopes();
+    renderFilterBar();
+    syncToggles();
     refreshMeta();
     setView('search', { keepQuery: true });
     focusQuery();
     warmIndex();
-    // Real machine, real index: pick up where the last session left off.
-    NS.bootstrap?.markFirstRunDone?.();
-    setTimeout(() => NS.bootstrap?.autoStart?.(), 600);
+    // Real machine, real index: persistent index first (desktop load_index /
+    // browser IndexedDB), first-open all-drives scan only when truly empty.
+    setTimeout(() => NS.bootstrap?.autoStart?.(), 250);
     bindScopeWheel();
     setTimeout(syncScopeFade, 300);
     document.fonts?.ready?.then(syncScopeFade).catch(() => {});
@@ -106,10 +129,7 @@
     window.matchMedia?.('(prefers-color-scheme: dark)').addEventListener?.('change', () => {
       if (store.state.settings.theme === 'system') applyTheme();
     });
-    setInterval(() => {
-      const el = $('#tbIndex');
-      if (el && state.view === 'search') el.textContent = `${fmtNum(store.state.entries.length)} entries · ${state.lastTook != null ? Math.round(state.lastTook) + 'ms' : 'ready'}`;
-    }, 15000);
+    setInterval(refreshIndexStatus, 5000);
     console.info('%cNOVA SEARCH', 'font-weight:700;letter-spacing:.2em;color:#a78bfa', `v${NS.version} · local-first`);
   }
 
@@ -125,6 +145,7 @@
       'btnFilters', 'btnSort', 'btnTheme', 'btnSettings', 'btnHelp', 'btnShortcuts', 'railHome', 'paletteInput',
       'paletteList', 'paletteOverlay', 'filterPop', 'sortPop', 'filterSize', 'filterDate', 'filterFlags', 'sortList',
       'btnIndex', 'storageSize', 'storageFill', 'storageText', 'settingsRoots', 'dropVeil', 'fileInput', 'folderInput',
+      'filterBar', 'syntaxHint', 'statusBar', 'sbCount', 'sbRoots', 'sbScan', 'sbWatch', 'sbResults', 'btnPauseIndex', 'pauseLabel',
     ];
     ids.forEach((id) => { refs[id] = document.getElementById(id); });
   }
@@ -151,6 +172,7 @@
     const s = store.state.settings;
     document.documentElement.dataset.density = s.density;
     document.documentElement.dataset.motion = s.reducedMotion ? 'reduced' : 'full';
+    document.documentElement.dataset.textsize = s.textSize || 'normal';
   }
 
   function refreshMeta() {
@@ -197,20 +219,89 @@
     // storage meter
     if (refs.storageSize) {
       refs.storageSize.textContent = fmtBytes(entries.reduce((s, e) => s + (e.size || 0), 0));
-      const fill = clamp((entries.length / 60000) * 100, 2, 100);
+      const fill = entries.length ? clamp(Math.log10(entries.length + 1) / 6 * 100, 2, 100) : 0;
       refs.storageFill.style.width = fill + '%';
       refs.storageText.textContent = `${fmtNum(entries.length)} entries · metadata only, stored on this device.`;
     }
     renderScopes();
+    renderFilterBar();
+    refreshIndexStatus();
+  }
+
+  /* Status bar: indexed count, roots, last scan, watching/paused, results. */
+  function refreshIndexStatus() {
+    const entries = store.state.entries.length;
+    const roots = Object.values(store.state.roots || {}).filter(Boolean);
+    if (refs.sbCount) {
+      refs.sbCount.textContent = state.indexing
+        ? `Indexing… ${fmtNum(Math.max(state.indexCount, entries))} files`
+        : `${fmtNum(entries)} indexed`;
+    }
+    if (refs.sbRoots) refs.sbRoots.textContent = roots.length
+      ? `${roots.length} root${roots.length === 1 ? '' : 's'}: ${roots.slice(0, 3).map((r) => r.name).join(', ')}${roots.length > 3 ? '…' : ''}`
+      : 'no roots yet';
+    if (refs.sbScan) refs.sbScan.textContent = store.state.lastScan
+      ? `last scan ${fmtDate(store.state.lastScan, 'relative')}` : '';
+    if (refs.sbWatch) {
+      refs.sbWatch.textContent = state.paused ? 'indexing paused'
+        : state.indexing ? 'scanning drives…'
+        : window.nova?.isDesktop ? (state.watching ? 'watching for changes' : 'desktop index')
+        : 'browser index';
+    }
+    if (refs.pauseLabel) refs.pauseLabel.textContent = state.paused ? 'Resume' : 'Pause';
+    const pr = document.getElementById('pauseResumeLabel');
+    if (pr) pr.textContent = state.paused ? 'Resume indexing' : 'Pause indexing';
+    const line = document.getElementById('indexStatusLine');
+    if (line) {
+      line.textContent = state.indexing
+        ? `Indexing… ${fmtNum(Math.max(state.indexCount, entries))} files so far — search works while it runs.`
+        : `${fmtNum(entries)} entries · ${roots.length} root${roots.length === 1 ? '' : 's'}${store.state.lastScan ? ` · last scan ${fmtDate(store.state.lastScan, 'long')}` : ''}${state.paused ? ' · paused' : ''}`;
+    }
+    if (refs.indexState) {
+      const b = refs.indexState.querySelector('b');
+      if (b) b.textContent = state.indexing ? 'Indexing…' : state.paused ? 'Paused' : entries ? 'Indexed' : 'Not indexed';
+      const c = document.getElementById('indexCount');
+      if (c) c.textContent = state.indexing ? `${fmtNum(Math.max(state.indexCount, entries))} files` : `${fmtNum(entries)} files`;
+    }
+    if (refs.tbIndex) {
+      refs.tbIndex.textContent = state.indexing
+        ? `Indexing… ${fmtNum(Math.max(state.indexCount, entries))} files`
+        : entries ? `${fmtNum(entries)} entries · ${roots.length} ${roots.length === 1 ? 'location' : 'locations'}`
+        : 'no files indexed yet';
+    }
+  }
+
+  function setIndexing(on, count) {
+    state.indexing = !!on;
+    if (count != null) state.indexCount = count;
+    refreshIndexStatus();
+  }
+
+  function renderFilterBar() {
+    const wrap = refs.filterBar;
+    if (!wrap) return;
+    const entries = store.state.entries;
+    const kindCounts = new Map();
+    for (const e of entries) kindCounts.set(e.kind, (kindCounts.get(e.kind) || 0) + 1);
+    wrap.innerHTML = FILTER_BAR.map((f) => {
+      const count = f.recent
+        ? Object.keys(store.state.runCounts || {}).length
+        : f.kinds ? f.kinds.reduce((sum, k) => sum + (kindCounts.get(k) || 0), 0)
+        : entries.length;
+      return `<button class="fbar-btn ${state.scope === f.id ? 'active' : ''}" data-filter-scope="${f.id}" role="tab" aria-selected="${state.scope === f.id}">
+        ${icon(f.icon, { size: 13 })}<span>${esc(f.label)}</span><b>${fmtNum(count)}</b></button>`;
+    }).join('');
   }
 
   function renderScopes() {
     if (!refs.scopes) return;
     const entries = store.state.entries;
+    const kindCounts = new Map();
+    for (const e of entries) kindCounts.set(e.kind, (kindCounts.get(e.kind) || 0) + 1);
     const counts = new Map();
     for (const scope of SCOPES) {
       if (!scope.kinds) continue;
-      counts.set(scope.id, entries.filter((e) => scope.kinds.includes(e.kind)).length);
+      counts.set(scope.id, scope.kinds.reduce((sum, k) => sum + (kindCounts.get(k) || 0), 0));
     }
     refs.scopes.innerHTML = SCOPES.map((scope) => `
       <button class="scope ${state.scope === scope.id ? 'active' : ''}" data-scope="${scope.id}" title="${scope.label} — ${scope.kinds ? fmtNum(counts.get(scope.id) || 0) : fmtNum(entries.length)} files">
@@ -333,21 +424,12 @@
     }, 140));
     input.addEventListener('input', () => {
       state.query = input.value;
-      // While a burst of typing is in flight keep the first paint small; a
-      // trailing pass restores the full page once the keyboard goes quiet.
-      const bursting = Date.now() - (state._lastKey || 0) < 220;
-      state._lastKey = Date.now();
-      state.renderLimit = bursting ? 48 : 80;
-      clearTimeout(bindField._grow);
-      bindField._grow = setTimeout(() => {
-        if (state.renderLimit !== 80) { state.renderLimit = 80; runSearch(); }
-      }, 260);
       refs.field.classList.toggle('typing', true);
       clearTimeout(bindField._t);
       bindField._t = setTimeout(() => refs.field.classList.remove('typing'), 320);
       refs.btnClear.hidden = !input.value;
       if (state.view === 'library') setView('search', { keepQuery: true, silent: true });
-      runSearch();
+      scheduleSearch();
     });
     input.addEventListener('keydown', onQueryKeydown);
 
@@ -371,6 +453,14 @@
     });
   }
 
+  /* Typing never janks: coalesce bursts into one search+render per frame. */
+  let searchQueued = false;
+  function scheduleSearch() {
+    if (searchQueued) return;
+    searchQueued = true;
+    requestAnimationFrame(() => { searchQueued = false; runSearch(); });
+  }
+
   function onQueryKeydown(ev) {
     if (ev.key === 'ArrowDown') {
       ev.preventDefault();
@@ -388,10 +478,12 @@
       ev.preventDefault();
       ev.stopPropagation();
       runSearch({ commit: true });
-      if (state.run && state.run.results.length) {
-        state.activeId = state.run.results[0].entry.id;
+      const entry = entryById(state.activeId) || (state.run && state.run.results[0] && state.run.results[0].entry);
+      if (entry) {
+        state.activeId = entry.id;
         paintActive();
-        openPreview(entryById(state.activeId));
+        if (ev.metaKey || ev.ctrlKey) openPreview(entry);
+        else openEntry(entry);
       }
       return;
     }
@@ -469,13 +561,21 @@
 
   function runSearch(opts = {}) {
     const entries = entriesForView();
+    const scope = SCOPES.find((x) => x.id === state.scope);
     const run = search.run(entries, state.query, {
-      sort: state.sort,
+      sort: scope && scope.recent && state.sort === 'date' ? 'recent' : state.sort,
       showHidden: store.state.settings.showHidden,
       kindsAny: chipKinds(),
       scopeKinds: scopeKinds(),
       filters: buildFilters(),
+      regex: state.toggles.regex,
+      caseSensitive: state.toggles.caseSensitive,
+      wholeWord: state.toggles.wholeWord,
+      matchPath: state.toggles.matchPath,
+      runCounts: store.state.runCounts,
+      recentOnly: !!(scope && scope.recent),
     });
+    renderSyntaxHint(run);
     state.run = run;
     state.lastTook = run.took;
     if (run.took != null && run.total > 0) {
@@ -483,7 +583,7 @@
     }
     if (state.view === 'search') {
       const hasQuery = !!state.query.trim();
-      const showResults = hasQuery || state.chipKind || state.dirFilter || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
+      const showResults = hasQuery || state.scope !== 'everything' || state.chipKind || state.dirFilter || state.filters.sizes.size || state.filters.dates.size || state.filters.flags.size;
       refs.app.dataset.mode = showResults ? 'results' : 'hero';
       refs.hero.hidden = showResults;
       if (!showResults) renderHistory();
@@ -498,6 +598,9 @@
       renderHistory();
     }
     refreshMetaLite();
+    if (refs.sbResults) {
+      refs.sbResults.textContent = `${fmtNum(run.total)} result${run.total === 1 ? '' : 's'} in ${fmtTime(run.took)}`;
+    }
     if (refs.hero && !refs.hero.hidden && refs.heroStats) {
       const ms = state.lastTook != null ? Math.max(1, Math.round(state.lastTook)) : '—';
       const median = refs.heroStats.querySelectorAll('.stat b')[3];
@@ -542,6 +645,15 @@
       ${state.chipKind ? `<span class="uf-sep"></span><span class="uf-item">${icon('filter', { size: 13 })}<span class="uf-filter">${esc(chipKindLabel())}</span></span>` : ''}`;
   }
 
+  function renderSyntaxHint(run) {
+    const hint = refs.syntaxHint;
+    if (!hint) return;
+    const errors = (run && run.errors) || [];
+    if (!errors.length) { hint.hidden = true; hint.textContent = ''; return; }
+    hint.hidden = false;
+    hint.innerHTML = `${icon('info', { size: 12 })}<span>${esc(errors[0])}</span>`;
+  }
+
   /* ═══════════════════════════════════════════════════════════════════════
      Results rendering
      ═══════════════════════════════════════════════════════════════════════ */
@@ -557,8 +669,27 @@
     return `${search.highlight(stem, stemIdx)}${ext ? `<span class="ext">${search.highlight(ext, extIdx)}</span>` : ''}`;
   }
 
+  const fileIconCache = new Map();
   function thumbHTML(entry, def) {
     if (entry.thumb) return `<img src="${esc(entry.thumb)}" alt="" loading="lazy" decoding="async">`;
+    if (entry.iconUrl) return `<img class="file-icon" src="${esc(entry.iconUrl)}" alt="" loading="lazy" decoding="async">`;
+    // Real OS icon when the desktop shell provides one (async, cached by ext);
+    // until then Nova's per-type icon — never a letter tile.
+    if (window.nova?.fileIcon && entry.source === 'native' && entry.path) {
+      const key = entry.ext || entry.kind;
+      if (!fileIconCache.has(key)) {
+        fileIconCache.set(key, null);
+        window.nova.fileIcon(entry.path).then((url) => {
+          if (!url) return;
+          fileIconCache.set(key, url);
+          document.querySelectorAll(`.row[data-ext-key="${CSS.escape(key)}"] .thumb`).forEach((t) => {
+            t.innerHTML = `<img class="file-icon" src="${esc(url)}" alt="">`;
+          });
+        }).catch(() => {});
+      } else if (fileIconCache.get(key)) {
+        return `<img class="file-icon" src="${esc(fileIconCache.get(key))}" alt="" loading="lazy" decoding="async">`;
+      }
+    }
     return icon(def.icon, { size: 20 });
   }
 
@@ -596,12 +727,14 @@
     const badge = entry.badge ? `<span class="r-badge" style="--bc:${badgeColor(entry.badge.tone)}">${esc(entry.badge.text)}</span>` : '';
     const subTags = tags.map((t) => `<span class="r-tag">#${esc(t)}</span>`).join('');
     const gmeta = `${esc(def.label)} · ${fmtBytes(entry.size)} · ${fmtDate(entry.modified)}`;
-    return `<article class="row" data-id="${esc(entry.id)}" tabindex="-1" style="--kc:${def.color};animation-delay:${delay}ms">
+    const rc = store.state.runCounts[entry.path];
+    const runBadge = rc && rc.count ? `<span class="r-runs" title="Opened ${rc.count} time${rc.count === 1 ? '' : 's'}">${icon('flame', { size: 10 })}${rc.count}</span>` : '';
+    return `<article class="row" data-id="${esc(entry.id)}" data-index="${index}" data-ext-key="${esc(entry.ext || entry.kind)}" tabindex="-1" style="--kc:${def.color};animation-delay:${Math.min(delay, 180)}ms">
       <div class="r-main">
-        <div class="thumb ${entry.thumb ? '' : 'ext-thumb'}" data-ext="${esc((entry.ext || def.label).slice(0, 6))}">${thumbHTML(entry, def)}</div>
+        <div class="thumb">${thumbHTML(entry, def)}</div>
         <div class="r-text">
           <div class="r-name">${nameHTML(entry, item.indices)}${pinned ? `<span class="flag" title="Pinned">${icon('pin', { size: 12 })}</span>` : ''}${starred ? `<span class="flag star" title="Starred">${icon('star', { size: 12 })}</span>` : ''}</div>
-          <div class="r-sub">${badge}${subTags || `<span class="r-gmeta">${gmeta}</span>`}</div>
+          <div class="r-sub">${badge}${runBadge}${subTags || `<span class="r-gmeta">${gmeta}</span>`}</div>
         </div>
       </div>
       <div class="r-loc" title="${esc(locPath(entry))}">${icon('folder', { size: 12 })}<span>${esc(locLabel(entry))}</span></div>
@@ -615,60 +748,6 @@
     </article>`;
   }
 
-  /* Update an existing row in place (fast typing path). */
-  function patchRow(row, item, index) {
-    const entry = item.entry;
-    const def = NS.kindOf(entry);
-    row.dataset.id = entry.id;
-    row.style.setProperty('--kc', def.color);
-    row.style.animationDelay = `${Math.min(index, 14) * 22}ms`;
-    const nameEl = row.querySelector('.r-name');
-    if (nameEl) {
-      const wanted = nameHTML(entry, item.indices) + flagHTML(entry);
-      if (nameEl.innerHTML !== wanted) nameEl.innerHTML = wanted;
-    }
-    const locCell = row.querySelector('.r-loc');
-    if (locCell) {
-      const path = locPath(entry);
-      if (locCell.title !== path) locCell.title = path;
-      const locEl = locCell.querySelector('span');
-      const loc = locLabel(entry);
-      if (locEl && locEl.textContent !== loc) locEl.textContent = loc;
-    }
-    const subEl = row.querySelector('.r-sub');
-    if (subEl) {
-      const wanted = (entry.badge ? `<span class="r-badge" style="--bc:${badgeColor(entry.badge.tone)}">${esc(entry.badge.text)}</span>` : '')
-        + ((entry.tags || []).slice(0, 3).map((t) => `<span class="r-tag">#${esc(t)}</span>`).join('')
-        || `<span class="r-gmeta">${esc(`${def.label} · ${fmtBytes(entry.size)} · ${fmtDate(entry.modified)}`)}</span>`);
-      if (subEl.innerHTML !== wanted) subEl.innerHTML = wanted;
-    }
-    const setText = (sel, text) => { const n = row.querySelector(sel); if (n && n.textContent !== text) n.textContent = text; };
-    setText('.r-size', fmtBytes(entry.size));
-    setText('.r-date', fmtDate(entry.modified));
-    const thumb = row.querySelector('.thumb');
-    if (thumb) {
-      const ext = (entry.ext || def.label).slice(0, 6);
-      if (thumb.dataset.ext !== ext) thumb.dataset.ext = ext;
-      const wanted = entry.thumb ? 'img' : 'svg';
-      if (!thumb.firstElementChild || thumb.firstElementChild.tagName.toLowerCase() !== wanted) {
-        thumb.innerHTML = thumbHTML(entry, def);
-        thumb.classList.toggle('ext-thumb', !entry.thumb);
-      }
-    }
-    // The kind pill is row-recycled too: an .mp4 slot can become an .mp3.
-    const pill = row.querySelector('.r-kind-cell .pill');
-    if (pill) {
-      const label = def.label;
-      if (pill.dataset.kind !== entry.kind) {
-        pill.dataset.kind = entry.kind;
-        pill.style.setProperty('--kc', def.color);
-        pill.innerHTML = `${icon(def.icon, { size: 10 })}${esc(label)}`;
-      } else if (pill.textContent !== label) {
-        pill.textContent = label;
-      }
-    }
-  }
-
   function flagHTML(entry) {
     const pinned = entry.pinned || store.state.pins.includes(entry.id);
     return (pinned ? `<span class="flag" title="Pinned">${icon('pin', { size: 12 })}</span>` : '')
@@ -679,17 +758,26 @@
     return { violet: '#a78bfa', cyan: '#22d3ee', green: '#34d399', amber: '#fbbf24', rose: '#fb7185' }[tone] || '#a78bfa';
   }
 
-  function renderResults(run) {
+  /* Virtualized results: every match exists in state.run.results (no cap);
+     only the visible window of rows is in the DOM, so 100k+ rows scroll at
+     60fps. Grid windows by pages as you scroll. */
+  const rowHeight = () => (store.state.settings.density === 'compact' ? 50 : 59);
+  let virtualRun = null;
+  let scrollRaf = false;
+
+  function renderResults(run, opts = {}) {
     const list = refs.list;
+    virtualRun = run;
     list.dataset.layout = state.layout;
     refs.listColumns.style.display = state.layout === 'grid' ? 'none' : '';
     viewTitle(run);
     renderKindChips(run);
     renderActiveFilters();
 
-    const items = run.results.slice(0, state.renderLimit);
     if (!run.results.length) {
       list.innerHTML = '';
+      list.classList.remove('virtual');
+      list.style.height = '';
       renderEmpty(run);
       refs.emptyState.hidden = false;
       refs.list.hidden = false;
@@ -698,35 +786,68 @@
       return;
     }
     refs.emptyState.hidden = true;
-
-    let html = '';
-    html = items.map((item, i) => rowHTML(item, i, state.view)).join('');
-
-    if (run.results.length > items.length) {
-      html += `<button class="load-more" id="loadMore">Load ${Math.min(120, run.results.length - items.length)} more · ${fmtNum(run.results.length - items.length)} remaining</button>`;
-    }
     list.hidden = false;
-    const recycle = state.layout === 'list'
-      && list.querySelectorAll('article.row').length === items.length;
-    if (recycle) {
-      // Same geometry, new content: patch in place so the browser never
-      // re-parses 80 rows of markup while the user is still typing.
-      const rows = list.querySelectorAll('article.row');
-      for (let i = 0; i < items.length; i++) patchRow(rows[i], items[i], i);
-      const tail = list.querySelector('.load-more');
-      if (tail) tail.remove();
-    } else {
-      list.innerHTML = html;
-      if (html.includes('data-icon')) ui.paintIcons(list);
-    }
-    const more = document.getElementById('loadMore');
-    if (more) more.addEventListener('click', () => { state.renderLimit += 120; renderResults(run); });
+    if (!opts.keepScroll && refs.resultScroll) refs.resultScroll.scrollTop = 0;
 
-    if (!state.activeId || !entryById(state.activeId)) {
-      state.activeId = items[0].entry.id;
+    if (state.layout === 'grid') {
+      list.classList.remove('virtual');
+      list.style.height = '';
+      const items = run.results.slice(0, state.gridLimit);
+      list.innerHTML = items.map((item, i) => rowHTML(item, i, state.view)).join('')
+        + (run.results.length > items.length
+          ? `<button class="load-more" id="loadMore">Show more · ${fmtNum(run.results.length - items.length)} remaining</button>` : '');
+      const more = document.getElementById('loadMore');
+      if (more) more.addEventListener('click', () => { state.gridLimit += 240; renderResults(run, { keepScroll: true }); });
+    } else {
+      renderVirtualWindow();
+    }
+    if (!state.activeId || !run.results.some((r) => r.entry.id === state.activeId)) {
+      state.activeId = run.results[0].entry.id;
     }
     paintActive();
     updateSelectionBar();
+  }
+
+  function renderVirtualWindow() {
+    const run = virtualRun;
+    const list = refs.list;
+    if (!run || !list || state.layout !== 'list') return;
+    const scroller = refs.resultScroll;
+    const win = search.virtualWindow({
+      scrollTop: scroller ? scroller.scrollTop : 0,
+      viewportHeight: scroller ? scroller.clientHeight : 600,
+      rowHeight: rowHeight(),
+      count: run.results.length,
+      overscan: 10,
+    });
+    list.classList.add('virtual');
+    list.style.height = `${win.totalHeight}px`;
+    let html = '';
+    for (let i = win.start; i < win.end; i++) {
+      const row = rowHTML(run.results[i], i, state.view);
+      html += row.replace('style="', `style="transform:translateY(${i * win.rowHeight}px);`);
+    }
+    list.innerHTML = html;
+    paintActive();
+  }
+
+  function bindVirtualScroll() {
+    const scroller = refs.resultScroll;
+    if (!scroller || scroller._novaVirtual) return;
+    scroller._novaVirtual = true;
+    scroller.addEventListener('scroll', () => {
+      if (state.layout === 'grid') {
+        if (virtualRun && scroller.scrollTop + scroller.clientHeight > scroller.scrollHeight - 600
+          && state.gridLimit < virtualRun.results.length) {
+          state.gridLimit += 240;
+          renderResults(virtualRun, { keepScroll: true });
+        }
+        return;
+      }
+      if (scrollRaf) return;
+      scrollRaf = true;
+      requestAnimationFrame(() => { scrollRaf = false; renderVirtualWindow(); });
+    }, { passive: true });
   }
 
   function viewTitle(run) {
@@ -756,7 +877,7 @@
       const kind = btn.dataset.chip;
       const active = chipKinds();
       state.chipKind = !kind || (active.length === 1 && active[0] === kind) ? null : kind;
-      state.renderLimit = 80;
+      state.gridLimit = 240;
       runSearch();
     }));
   }
@@ -797,7 +918,7 @@
       + `<button class="af-clear" id="afClear">Clear all</button>`;
     wrap.querySelectorAll('[data-af]').forEach((btn) => btn.addEventListener('click', () => {
       const found = labels.find((l) => l.key === btn.dataset.af);
-      if (found) { found.clear(); state.renderLimit = 80; runSearch(); }
+      if (found) { found.clear(); state.gridLimit = 240; runSearch(); }
     }));
     document.getElementById('afClear')?.addEventListener('click', () => {
       state.chipKind = null;
@@ -821,7 +942,7 @@
       refs.emptyArt.innerHTML = ui.emptyArt('search');
       refs.emptyTitle.textContent = 'Nothing indexed yet';
       refs.emptyText.textContent = desktop
-        ? 'Nova has not read this PC yet. Index every drive in one click — 240,000 files, names and metadata only, nothing uploaded.'
+        ? 'Nova indexes every drive on this machine in the background — every file, no cap, names and metadata only, nothing uploaded. Search works while it runs.'
         : 'Choose a folder to search. Nova reads names, dates and sizes in place and can play any media inside it.';
       refs.emptyActions.innerHTML = `
         <button class="ghost-btn primary" data-empty-scan>${icon(desktop ? 'drive' : 'folderPlus', { size: 14 })}${desktop ? 'Index this PC' : 'Index a folder'}</button>
@@ -860,26 +981,48 @@
     return Array.from(refs.list.querySelectorAll('.row'));
   }
 
+  function activeIndex() {
+    if (!state.run) return -1;
+    return state.run.results.findIndex((r) => r.entry.id === state.activeId);
+  }
+
   function paintActive() {
-    const rows = navRows();
-    rows.forEach((row) => {
+    navRows().forEach((row) => {
       row.classList.toggle('active', row.dataset.id === state.activeId);
       row.classList.toggle('selected', state.multi.has(row.dataset.id));
     });
-    const active = rows.find((r) => r.dataset.id === state.activeId);
-    if (active) active.scrollIntoView({ block: 'nearest' });
     const item = activeItem();
-    if (item && refs.preview && !refs.preview.hidden) renderPreviewPanel(item.entry, { silent: true });
+    if (item && refs.preview && !refs.preview.hidden && state.previewEntry && state.previewEntry.id !== item.entry.id) {
+      renderPreviewPanel(item.entry, { silent: true });
+    }
+  }
+
+  function ensureActiveVisible() {
+    const idx = activeIndex();
+    if (idx < 0 || !refs.resultScroll) return;
+    if (state.layout === 'grid') {
+      if (idx >= state.gridLimit) { state.gridLimit = idx + 240; renderResults(state.run, { keepScroll: true }); }
+      const row = refs.list.querySelector(`[data-id="${CSS.escape(state.activeId)}"]`);
+      if (row) row.scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    const rh = rowHeight();
+    const top = idx * rh;
+    const scroller = refs.resultScroll;
+    if (top < scroller.scrollTop) scroller.scrollTop = top;
+    else if (top + rh > scroller.scrollTop + scroller.clientHeight) {
+      scroller.scrollTop = top + rh - scroller.clientHeight;
+    }
+    renderVirtualWindow();
   }
 
   function moveActive(delta) {
     if (!state.run || !state.run.results.length) return;
-    const rows = navRows();
-    if (!rows.length) return;
-    let index = rows.findIndex((r) => r.dataset.id === state.activeId);
+    let index = activeIndex();
     if (index === -1) index = 0;
-    index = clamp(index + delta, 0, rows.length - 1);
-    state.activeId = rows[index].dataset.id;
+    index = clamp(index + delta, 0, state.run.results.length - 1);
+    state.activeId = state.run.results[index].entry.id;
+    ensureActiveVisible();
     paintActive();
     if (refs.preview && !refs.preview.hidden) renderPreviewPanel(entryById(state.activeId), { silent: true });
   }
@@ -901,6 +1044,7 @@
      Result interactions
      ═══════════════════════════════════════════════════════════════════════ */
   function bindResults() {
+    bindVirtualScroll();
     const list = refs.list;
     list.addEventListener('click', (ev) => {
       const row = ev.target.closest('.row');
@@ -919,12 +1063,11 @@
         paintActive();
         return;
       }
-      if (ev.shiftKey && state.activeId) {
-        const rows = navRows();
-        const from = rows.findIndex((r) => r.dataset.id === state.activeId);
-        const to = rows.findIndex((r) => r.dataset.id === id);
+      if (ev.shiftKey && state.activeId && state.run) {
+        const from = activeIndex();
+        const to = state.run.results.findIndex((r) => r.entry.id === id);
         if (from !== -1 && to !== -1) {
-          for (let i = Math.min(from, to); i <= Math.max(from, to); i++) state.multi.add(rows[i].dataset.id);
+          for (let i = Math.min(from, to); i <= Math.max(from, to); i++) state.multi.add(state.run.results[i].entry.id);
           updateSelectionBar();
         }
       } else {
@@ -1008,26 +1151,98 @@
 
   function openRowMenu(entry, rect) {
     if (!entry) return;
+    const desktop = !!(window.nova?.isDesktop && entry.source === 'native');
+    const browserWhy = 'Desktop app only — this browser cannot touch the real file';
+    const pinned = entry.pinned || store.state.pins.includes(entry.id);
     const items = [
-      { id: 'open', label: 'Open preview', icon: 'eye', run: () => { state.activeId = entry.id; paintActive(); openPreview(entry); } },
-      { id: 'peek', label: 'Peek fullscreen', icon: 'expand', key: 'Space', run: () => peek(entry) },
-      { id: 'star', label: entry.starred ? 'Remove star' : 'Star file', icon: 'star', key: 'S', run: () => toggleStar(entry.id) },
+      { id: 'open', label: entry.kind === 'folder' ? 'Open folder' : 'Open', icon: 'external', key: '↵', run: () => openEntry(entry) },
+      { id: 'preview', label: 'Preview', icon: 'eye', key: 'Space', run: () => { state.activeId = entry.id; paintActive(); openPreview(entry); } },
+      { id: 'reveal', label: 'Open containing folder', icon: 'reveal', disabled: !desktop, disabledReason: browserWhy,
+        run: () => window.nova.reveal(entry.path) },
       { sep: true },
       { id: 'copy', label: 'Copy path', icon: 'copy', key: `${modKey}C`, run: () => copyPath(entry) },
       { id: 'copyname', label: 'Copy name', icon: 'file', run: () => U.copyText(entry.name).then((ok) => ui.toast(ok ? 'Name copied' : 'Clipboard unavailable', ok ? 'good' : 'warn', 'copy')) },
-      { id: 'save', label: 'Save extracted text', icon: 'download', run: () => saveEntry(entry) },
       { sep: true },
-      { id: 'folder', label: 'Search this folder', icon: 'folder', run: () => drillInto(entry) },
+      { id: 'rename', label: 'Rename…', icon: 'pencil', disabled: !desktop, disabledReason: browserWhy, run: () => renameFlow(entry) },
+      { id: 'delete', label: 'Delete to trash…', icon: 'trash', danger: true, key: 'Del', run: () => deleteEntry(entry, rect) },
+      { sep: true },
+      { id: 'star', label: entry.starred ? 'Remove star' : 'Star', icon: 'star', key: 'S', run: () => toggleStar(entry.id) },
+      { id: 'pin', label: pinned ? 'Unpin' : 'Pin', icon: 'pin', run: () => { store.togglePin(entry.id); runSearch(); ui.toast(pinned ? 'Unpinned' : 'Pinned', 'good', 'pin'); } },
       { id: 'tag', label: 'Add a tag…', icon: 'tag', run: () => addTagFlow(entry) },
+      { id: 'folder', label: 'Search this folder', icon: 'folder', run: () => drillInto(entry) },
       { sep: true },
-      { id: 'delete', label: 'Delete…', icon: 'trash', danger: true, key: 'Del', run: () => deleteEntry(entry, rect) },
+      { id: 'props', label: 'Properties', icon: 'info', run: () => propertiesFlow(entry) },
     ];
-    if (entry.source === 'native' && window.nova) {
-      items.push({ sep: true });
-      items.push({ id: 'reveal', label: 'Reveal in folder', icon: 'reveal', run: () => window.nova.reveal(entry.path) });
-      items.push({ id: 'sysopen', label: 'Open with system app', icon: 'external', run: () => openEntry(entry) });
-    }
     ui.showContextMenu(rect.left, rect.bottom || rect.top, items);
+  }
+
+  /* Rename: inline dialog, desktop bridge only. */
+  let renameEntry = null;
+  function renameFlow(entry) {
+    renameEntry = entry;
+    const input = document.getElementById('renameInput');
+    document.getElementById('renameTitle').textContent = `Rename “${U.clampText(entry.name, 34)}”`;
+    document.getElementById('renameNote').textContent = entry.path || '';
+    input.value = entry.name;
+    ui.openOverlay('renameOverlay');
+    setTimeout(() => {
+      input.focus();
+      const dot = entry.kind === 'folder' ? -1 : entry.name.lastIndexOf('.');
+      input.setSelectionRange(0, dot > 0 ? dot : entry.name.length);
+    }, 60);
+  }
+  async function confirmRename() {
+    const entry = renameEntry;
+    const input = document.getElementById('renameInput');
+    const newName = input.value.trim();
+    if (!entry || !newName || newName === entry.name) { ui.closeOverlay('renameOverlay'); return; }
+    if (/[\\/:*?"<>|]/.test(newName)) { ui.toast('That name has characters the filesystem rejects', 'warn', 'info'); return; }
+    const res = await window.nova.renamePath(entry.path, newName);
+    if (!res || !res.ok) { ui.toast(`Rename failed — ${res?.error || 'unknown error'}`, 'warn', 'info'); return; }
+    const sep = entry.path.includes('\\') && !entry.path.includes('/') ? '\\' : '/';
+    const newPath = (res.path || res.newPath) || ((entry.dir ? entry.dir + sep : '') + newName);
+    search.applyIndexEvent(store.state.entries, { type: 'rename', from: entry.path, to: newPath }, (n) => NS.describe(n).kind);
+    if (store.state.runCounts[entry.path]) {
+      store.state.runCounts[newPath] = store.state.runCounts[entry.path];
+      delete store.state.runCounts[entry.path];
+    }
+    store.persist();
+    ui.closeOverlay('renameOverlay');
+    runSearch();
+    ui.toast(`Renamed to “${esc(newName)}”`, 'good', 'pencil');
+  }
+
+  /* Properties: bridge details on desktop, honest local metadata in browser. */
+  async function propertiesFlow(entry) {
+    const body = document.getElementById('propsBody');
+    document.getElementById('propsTitle').textContent = entry.name;
+    const def = NS.kindOf(entry);
+    const rc = store.state.runCounts[entry.path];
+    const rows = [
+      ['Type', `${def.label}${entry.ext ? ' (.' + entry.ext + ')' : ''}`],
+      ['Location', entry.dir || entry.rootPath || '—'],
+      ['Full path', entry.path || '—'],
+      ['Size', entry.kind === 'folder' ? '—' : `${fmtBytes(entry.size)} (${fmtNum(entry.size)} bytes)`],
+      ['Modified', fmtDate(entry.modified, 'long')],
+      ['Created', entry.created ? fmtDate(entry.created, 'long') : '—'],
+      ['Opened', rc ? `${rc.count} time${rc.count === 1 ? '' : 's'} · last ${fmtDate(rc.last, 'relative')}` : 'never from Nova'],
+      ['Tags', (entry.tags || []).length ? entry.tags.map((t) => '#' + t).join(' ') : '—'],
+      ['Source', entry.source === 'native' ? 'Indexed from this machine' : entry.source === 'browser' ? 'Granted browser folder' : 'Imported'],
+    ];
+    body.innerHTML = rows.map(([k, v]) => `<div class="prop-row"><span>${esc(k)}</span><b title="${esc(String(v))}">${esc(String(v))}</b></div>`).join('');
+    document.getElementById('propsFoot').textContent = window.nova?.isDesktop ? '' : 'Browser mode: metadata Nova indexed locally.';
+    ui.openOverlay('propsOverlay');
+    if (window.nova?.isDesktop && entry.source === 'native' && window.nova.properties) {
+      const res = await window.nova.properties(entry.path);
+      if (res && res.ok) {
+        const extra = Object.entries(res.properties || res)
+          .filter(([k]) => !['ok', 'properties'].includes(k))
+          .slice(0, 8);
+        if (extra.length) {
+          body.innerHTML += extra.map(([k, v]) => `<div class="prop-row"><span>${esc(k)}</span><b title="${esc(String(v))}">${esc(String(v))}</b></div>`).join('');
+        }
+      }
+    }
   }
 
   async function copyPath(entry) {
@@ -1043,6 +1258,7 @@
   function deleteEntry(entry, rect) {
     if (!entry) return;
     const native = entry.source === 'native' && !!window.nova?.trashPath;
+    const binName = NS.platform?.platform === 'darwin' ? 'Trash' : 'Recycle Bin';
     const bin = NS.platform?.platform === 'darwin' ? 'Trash' : 'Recycle Bin';
     const target = U.clampText(entry.name, 30);
     ui.showContextMenu(rect.left, rect.bottom || rect.top, [
@@ -1120,7 +1336,7 @@
     refs.btnClear.hidden = true;
     state.chipKind = null;
     state.dirFilter = folder;
-    state.renderLimit = 80;
+    state.gridLimit = 240;
     runSearch();
     ui.toast(`Searching inside “${folder}”`, 'info', 'folder');
   }
@@ -1167,6 +1383,7 @@
   function openPreview(entry) {
     if (!entry) return;
     state.previewEntry = entry;
+    refs.preview.classList.remove('closing');
     refs.preview.hidden = false;
     updatePreviewVisibility();
     renderPreviewPanel(entry);
@@ -1176,9 +1393,12 @@
   }
 
   function closePreview() {
-    refs.preview.hidden = true;
-    NS.preview?.stopAudio?.();
+    if (refs.preview.hidden) { state.previewEntry = null; return; }
+    NS.player?.unmountAll?.(refs.pvMedia);
     state.previewEntry = null;
+    if (ui.reducedMotion()) { refs.preview.hidden = true; return; }
+    refs.preview.classList.add('closing');
+    setTimeout(() => { refs.preview.hidden = true; refs.preview.classList.remove('closing'); }, 210);
   }
 
   function renderPreviewPanel(entry, opts = {}) {
@@ -1209,24 +1429,25 @@
     try {
       if (entry.source === 'native' && window.nova) {
         const result = await window.nova.readPreview(entry.path, { kind: entry.kind });
-        if (result.ok && result.kind === 'text') { entry.content = result.text; return; }
-        if (result.ok && result.kind === 'media') {
-          entry.url = `data:${result.mime};base64,${result.base64}`;
-          return;
+        if (result && result.ok) {
+          if (result.text != null) { entry.content = result.text; return; }
+          if (result.dataUrl || result.data_url) { entry.url = result.dataUrl || result.data_url; return; }
+          if (result.base64) { entry.url = `data:${result.mime || NS.format.mimeFor(entry.name)};base64,${result.base64}`; return; }
+          if (result.url) { entry.url = /^https?:|^data:|^blob:/.test(result.url) ? result.url : urlFor(result.url); return; }
+          if (Array.isArray(result.entries)) { entry.meta = { ...entry.meta, archiveEntries: result.entries }; return; }
+          if (result.meta) entry.meta = { ...entry.meta, ...result.meta };
         }
-        if (result.ok && result.kind === 'media-url') {
-          entry.url = urlFor(result.url);
-          return;
-        }
-        if (result.reason === 'file-too-large') entry.previewNote = 'File is large — open it in its native app.';
+        if (result && result.reason === 'file-too-large') entry.previewNote = 'File is large — open it in its native app.';
+        // Media fallback: the desktop asset protocol can stream by path.
+        if (['video', 'audio', 'image', 'pdf', 'font'].includes(entry.kind)) entry.url = urlFor(entry.path);
+        return;
       }
-      if (entry.source === 'browser') {
+      if (entry.source === 'browser' || entry.source === 'manual') {
         const file = state.browserFiles.get(entry.path);
         if (!file) return;
-        const kind = entry.kind;
-        if (['image', 'video', 'audio'].includes(kind) && file.size < 40 * 1024 * 1024) {
+        if (['image', 'video', 'audio', 'pdf', 'font', 'archive'].includes(entry.kind)) {
           entry.url = URL.createObjectURL(file);
-        } else if (['text', 'code', 'doc', 'data', 'sheet'].includes(kind) && file.size < 512 * 1024) {
+        } else if (file.size < 2 * 1024 * 1024) {
           entry.content = await file.text();
         }
       }
@@ -1243,6 +1464,7 @@
 
   async function openEntry(entry) {
     if (!entry) return;
+    store.recordRun(entry);
     if (entry.kind === 'folder') { drillInto(entry); return; }
     if (entry.source === 'native' && window.nova) {
       const result = await window.nova.openPath(entry.path);
@@ -1251,7 +1473,7 @@
     }
     const hasPeek = entry.url || entry.content != null || entry.thumb || ['image', 'video', 'audio', 'doc', 'text', 'code', 'sheet', 'pdf', 'data', 'slide'].includes(entry.kind);
     if (hasPeek) peek(entry);
-    else ui.toast('Sample entry — index a real folder to open its native file', 'info', 'info');
+    else ui.toast('No playable bytes here — index a real folder to open the native file', 'info', 'info');
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -1263,6 +1485,7 @@
     });
     $('#btnSettings').addEventListener('click', () => {
       ui.resetSettingsForm();
+      syncIndexOptionFields();
       ui.renderRoots(rootHandlers);
       ui.openOverlay('settingsOverlay');
     });
@@ -1282,7 +1505,7 @@
       else if (d.heroKinds) state.chipKind = d.heroKinds.split(',');
       else if (d.heroSize) { state.filters.sizes.clear(); state.filters.sizes.add(d.heroSize); }
       else if (d.heroDate) { state.filters.dates.clear(); state.filters.dates.add(d.heroDate); }
-      state.renderLimit = 80;
+      state.gridLimit = 240;
       syncFilterPopover();
       runSearch();
     });
@@ -1292,7 +1515,7 @@
       const kind = chip.dataset.fmt;
       const active = chipKinds();
       state.chipKind = active.length === 1 && active[0] === kind ? null : kind;
-      state.renderLimit = 80;
+      state.gridLimit = 240;
       runSearch();
     });
   }
@@ -1319,7 +1542,7 @@
       refs.query.value = state.query = '';
       refs.btnClear.hidden = true;
     }
-    state.renderLimit = 80;
+    state.gridLimit = 240;
     if (!opts.silent) {
       if (view === 'search' && !state.query) refs.query.focus();
     }
@@ -1329,13 +1552,20 @@
   }
 
   function bindScopes() {
+    const pick = (id) => {
+      state.scope = id;
+      state.gridLimit = 240;
+      renderScopes();
+      renderFilterBar();
+      runSearch();
+    };
     refs.scopes.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-scope]');
-      if (!btn) return;
-      state.scope = btn.dataset.scope;
-      state.renderLimit = 80;
-      renderScopes();
-      runSearch();
+      if (btn) pick(btn.dataset.scope);
+    });
+    refs.filterBar?.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-filter-scope]');
+      if (btn) pick(btn.dataset.filterScope);
     });
   }
 
@@ -1393,9 +1623,9 @@
     refs.listColumns.addEventListener('click', (ev) => {
       const btn = ev.target.closest('[data-sort]');
       if (!btn) return;
-      const key = btn.dataset.sort;
-      const next = state.sort === key ? (key === 'date' ? 'dateAsc' : key === 'name' ? 'nameDesc' : 'date') : key;
-      setSort(next);
+      const pair = COLUMN_SORTS[btn.dataset.sort];
+      if (!pair) return;
+      setSort(state.sort === pair[0] ? pair[1] : pair[0]);
     });
   }
 
@@ -1429,13 +1659,14 @@
 
   function setSort(id, opts = {}) {
     state.sort = id;
-    const label = SORTS.find((s) => s.id === id)?.label || 'Relevance';
+    const label = SORTS.find((s) => s.id === id)?.label || 'Newest first';
     if (refs.sortLabel) refs.sortLabel.textContent = label;
     $$('.list-columns .col').forEach((c) => {
-      const key = c.dataset.sort;
-      const on = (key === 'name' && (id === 'name' || id === 'nameDesc')) || (key === 'date' && (id === 'date' || id === 'dateAsc')) || (key === 'size' && (id === 'size' || id === 'sizeAsc')) || (key === 'kind' && id === 'kind');
+      const pair = COLUMN_SORTS[c.dataset.sort];
+      const on = !!pair && pair.includes(id);
       c.classList.toggle('sorted', on);
-      c.classList.toggle('desc', on && (id === 'nameDesc' || id === 'dateAsc' || id === 'sizeAsc'));
+      c.classList.toggle('desc', on && id === pair[1]);
+      c.setAttribute('aria-sort', on ? (id === pair[1] ? 'descending' : 'ascending') : 'none');
     });
     if (refs.sortList && !refs.sortPop.hidden) {
       refs.sortList.querySelectorAll('[data-sort-id]').forEach((b) => b.classList.toggle('active', b.dataset.sortId === id));
@@ -1566,8 +1797,7 @@
   async function ingestDirectoryHandle(dir, opts = {}) {
     const rootName = dir.name;
     const stop = ui.toast(`Reading <b>${esc(rootName)}</b>…`, 'info', 'refresh', 120000);
-    const entries = [];
-    const maxFiles = 25000;
+    const entries = []; // no cap: the whole folder indexes
     const playable = (name, size) => {
       const ext = U.fileExt(name);
       if (['mp4', 'm4v', 'webm', 'ogv', 'mov'].includes(ext) && size < 800 * 1024 * 1024) return 'video';
@@ -1577,12 +1807,13 @@
     };
 
     const walk = async (handle, prefix, depth) => {
-      if (entries.length >= maxFiles || depth > 12) return;
+      if (depth > 64) return; // cycle guard only, not a file cap
       for await (const [name, child] of handle.entries()) {
-        if (entries.length >= maxFiles) return;
         const rel = prefix ? `${prefix}/${name}` : name;
         if (child.kind === 'directory') {
-          if (/(^|[\\/])(node_modules|\.git|\.cache|Library|AppData)$/.test(rel)) continue;
+          const excluded = (store.state.indexOptions.excludedFolders || [])
+            .some((x) => x && (rel === x || rel.startsWith(x.replace(/[\\/]+$/, '') + '/') || name === x));
+          if (excluded) continue;
           entries.push({
             id: 'f-' + U.hashString(rel.toLowerCase()), name, path: rel, dir: U.pathDir(rel),
             root: rootName, rootPath: rootName, ext: '', kind: 'folder', size: 0,
@@ -1593,6 +1824,7 @@
           continue;
         }
         if (/\.(part|tmp|crdownload|download)$/i.test(name)) continue;
+        if ((store.state.indexOptions.excludedExtensions || []).includes(U.fileExt(name))) continue;
         let file = null;
         try { file = await child.getFile(); } catch { continue; }
         if (!file) continue;
@@ -1633,7 +1865,7 @@
     if (state.view === 'library') renderLibrary();
     const files = fresh.filter((e) => e.kind !== 'folder').length;
     warmIndex();
-    ui.toast(`Indexed <b>${fmtNum(files)}</b> files from ${esc(rootName)}${entries.length >= maxFiles ? ' · capped at 25k' : ''}`, 'good', 'check');
+    ui.toast(`Indexed <b>${fmtNum(files)}</b> files from ${esc(rootName)}`, 'good', 'check');
     if (opts.rescan) renderHistory();
   }
 
@@ -1653,49 +1885,106 @@
 
   function ingestNativeScan(folder, result) {
     const rootName = folder === 'This PC' ? 'This PC' : (pathName(folder) || folder);
-    store.addRoot(folder, { name: rootName, source: 'native', count: result.entries.filter((e) => !e.isDir).length, lastIndexed: Date.now() });
-    const existing = new Set(store.state.entries.map((e) => e.path));
-    const mapped = [];
-    for (const raw of result.entries) {
-      if (existing.has(raw.path)) continue;
-      const name = raw.name;
-      const ext = raw.ext || '';
-      const base = U.pathDir(raw.path);
-      mapped.push({
-        id: 'n-' + U.hashString(raw.path.toLowerCase()),
-        name,
-        path: raw.path,
-        dir: base,
-        root: rootName,
-        rootPath: folder,
-        ext,
-        kind: raw.isDir ? 'folder' : NS.describe(name).kind,
-        size: raw.size || 0,
-        modified: raw.modified || Date.now(),
-        tags: [],
-        starred: false,
-        pinned: false,
-        thumb: raw.thumb || '',
-        meta: {},
-        source: 'native',
-        demo: false,
-      });
-    }
-    store.state.entries.push(...mapped);
+    const rawEntries = (result && result.entries) || [];
+    store.addRoot(folder, {
+      name: rootName, source: 'native',
+      count: rawEntries.filter((e) => !e.isDir && e.kind !== 'folder').length,
+      lastIndexed: Date.now(),
+    });
+    const mapped = rawEntries.map((raw) => ({
+      ...raw,
+      root: raw.root || rootName,
+      rootPath: raw.rootPath || folder,
+      source: 'native',
+    }));
+    // Merge whole — no cap, no slicing. Existing stars/tags survive.
+    const { added } = store.upsertEntries(mapped);
+    store.state.lastScan = Date.now();
     store.persist(true);
     runSearch();
     renderHero();
     refreshMeta();
     renderScopes();
+    renderFilterBar();
     if (state.view === 'library') renderLibrary();
     warmIndex();
-    ui.toast(`Indexed <b>${fmtNum(mapped.length)}</b> entries from ${esc(rootName)} · ${fmtTime(result.took)}${result.truncated ? ' · truncated at limit' : ''}`, 'good', 'check');
+    if (!result.quiet) {
+      ui.toast(`Indexed <b>${fmtNum(store.state.entries.length)}</b> entries from ${esc(rootName)}${result.took ? ` · ${fmtTime(result.took)}` : ''}`, 'good', 'check');
+    }
+    return added;
+  }
+
+  /* Streamed batch during a scan: merge + live-refresh, keep query/selection. */
+  let batchTimer = null;
+  function ingestBatch(entries, rootLabel) {
+    if (!entries || !entries.length) return;
+    store.upsertEntries(entries.map((raw) => ({
+      ...raw, root: raw.root || rootLabel || 'This PC',
+      rootPath: raw.rootPath || rootLabel || 'This PC', source: raw.source || 'native',
+    })));
+    if (batchTimer) return;
+    batchTimer = setTimeout(() => {
+      batchTimer = null;
+      runSearch();
+      refreshIndexStatus();
+    }, 350);
+  }
+
+  function finishIndexing(rootLabel) {
+    store.addRoot(rootLabel || 'This PC', { name: rootLabel || 'This PC', source: 'native', lastIndexed: Date.now() });
+    store.state.lastScan = Date.now();
+    store.persist(true);
+    runSearch(); renderHero(); refreshMeta(); renderFilterBar();
+  }
+
+  /* Watcher: add/rename/delete applied live; query + selection preserved. */
+  let watcherStarted = false;
+  let statusPoll = null;
+  function startWatcher() {
+    if (watcherStarted || !window.nova?.isDesktop) return;
+    watcherStarted = true;
+    let gotEvent = false;
+    if (window.nova.onIndexChanged) {
+      window.nova.onIndexChanged((event) => {
+        gotEvent = true;
+        state.watching = true;
+        const { changed } = search.applyIndexEvent(store.state.entries, event, (n) => NS.describe(n).kind);
+        if (changed) {
+          store.persist();
+          runSearch();
+          refreshIndexStatus();
+        }
+      });
+    }
+    if (window.nova.onScanProgress) {
+      window.nova.onScanProgress((prog) => {
+        if (prog.entries && prog.entries.length) ingestBatch(prog.entries, prog.root || 'This PC');
+        if (!prog.done) setIndexing(true, Math.max(prog.count || 0, store.state.entries.length));
+        else { setIndexing(false); finishIndexing(prog.root || 'This PC'); }
+      });
+    }
+    // Fallback: if event listening silently failed, poll index_status.
+    setTimeout(() => {
+      if (gotEvent || !window.nova.indexStatus) return;
+      statusPoll = setInterval(async () => {
+        const st = await window.nova.indexStatus().catch(() => null);
+        if (!st || !st.ok) return;
+        const count = st.count != null ? st.count : st.indexed;
+        if (count != null && count !== store.state.entries.length && !state.indexing) {
+          const loaded = await window.nova.loadIndex().catch(() => null);
+          if (loaded && loaded.entries && loaded.entries.length) {
+            ingestNativeScan('This PC', { ...loaded, quiet: true });
+          }
+        }
+        if (st.paused != null) state.paused = !!st.paused;
+        refreshIndexStatus();
+      }, 8000);
+    }, 4000);
   }
 
   async function ingestFileList(files, rootLabel) {
     const rootName = files[0]?.webkitRelativePath?.split('/')[0] || rootLabel;
-    const maxFiles = 20000;
-    const list = files.slice(0, maxFiles);
+    const list = files; // no cap
     const entries = [];
     let thumbs = 0;
     const stop = ui.toast(`Reading <b>${esc(rootName)}</b> · ${fmtNum(list.length)} files…`, 'info', 'refresh', 120000);
@@ -1749,7 +2038,7 @@
     renderScopes();
     if (state.view === 'library') renderLibrary();
     warmIndex();
-    ui.toast(`Indexed <b>${fmtNum(fresh.length)}</b> entries from ${esc(rootName)}${list.length === maxFiles ? ' · capped at 20k' : ''}`, 'good', 'check');
+    ui.toast(`Indexed <b>${fmtNum(fresh.length)}</b> entries from ${esc(rootName)}`, 'good', 'check');
   }
 
   function readThumb(file) {
@@ -1879,7 +2168,7 @@
   }
 
   async function walkEntry(entry, out, depth) {
-    if (!entry || depth > 10 || out.length > 20000) return;
+    if (!entry || depth > 64) return; // cycle guard only
     if (entry.isFile) {
       const file = await new Promise((res, rej) => entry.file(res, rej));
       if (file) {
@@ -1899,6 +2188,248 @@
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
+     Search chrome: toggles, syntax help, bookmarks, history
+     ═══════════════════════════════════════════════════════════════════════ */
+  function syncToggles() {
+    const map = { tgRegex: 'regex', tgCase: 'caseSensitive', tgWhole: 'wholeWord', tgPath: 'matchPath' };
+    for (const [id, key] of Object.entries(map)) {
+      const btn = document.getElementById(id);
+      if (btn) {
+        btn.classList.toggle('on', !!state.toggles[key]);
+        btn.setAttribute('aria-pressed', String(!!state.toggles[key]));
+      }
+    }
+  }
+  function setToggle(key, value) {
+    state.toggles[key] = value;
+    store.setSettings({ searchToggles: { ...state.toggles } });
+    syncToggles();
+    runSearch();
+  }
+
+  function bindSearchChrome() {
+    const map = { tgRegex: 'regex', tgCase: 'caseSensitive', tgWhole: 'wholeWord', tgPath: 'matchPath' };
+    for (const [id, key] of Object.entries(map)) {
+      document.getElementById(id)?.addEventListener('click', () => setToggle(key, !state.toggles[key]));
+    }
+    ui.registerPopover('syntaxPop');
+    ui.registerPopover('bookmarksPop');
+    const syntaxList = document.getElementById('syntaxList');
+    if (syntaxList) {
+      syntaxList.innerHTML = search.SYNTAX_HELP.map(([code, desc]) =>
+        `<button class="syntax-row" data-syntax="${esc(code)}"><code>${esc(code)}</code><span>${esc(desc)}</span></button>`).join('');
+      syntaxList.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-syntax]');
+        if (!btn) return;
+        const insert = btn.dataset.syntax;
+        refs.query.value = refs.query.value ? `${refs.query.value.trim()} ${insert}` : insert;
+        state.query = refs.query.value;
+        refs.btnClear.hidden = false;
+        ui.hidePopovers();
+        refs.query.focus();
+        runSearch();
+      });
+    }
+    const examples = document.getElementById('syntaxExamples');
+    if (examples) {
+      const chips = ['ext:pdf,mp4', 'size:>100mb', 'dm:thisweek', 'folder:photos', '*.mp4 -draft', 'regex:^IMG_\\d+'];
+      examples.innerHTML = chips.map((c) => `<button class="syntax-chip" data-syntax="${esc(c)}">${esc(c)}</button>`).join('');
+      examples.addEventListener('click', (ev) => {
+        const btn = ev.target.closest('[data-syntax]');
+        if (btn) applyQuery(btn.dataset.syntax);
+        ui.hidePopovers();
+      });
+    }
+    document.getElementById('btnSyntax')?.addEventListener('click', (ev) => {
+      ui.togglePopover('syntaxPop', ev.currentTarget);
+    });
+    document.getElementById('syntaxClose')?.addEventListener('click', () => ui.hidePopovers());
+    document.getElementById('btnBookmarks')?.addEventListener('click', (ev) => {
+      renderBookmarks();
+      ui.togglePopover('bookmarksPop', ev.currentTarget);
+    });
+    document.getElementById('bookmarksClose')?.addEventListener('click', () => ui.hidePopovers());
+    document.getElementById('btnSaveBookmark')?.addEventListener('click', saveBookmark);
+    document.getElementById('bookmarkName')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') saveBookmark();
+    });
+    document.getElementById('btnRenameConfirm')?.addEventListener('click', confirmRename);
+    document.getElementById('renameInput')?.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Enter') confirmRename();
+    });
+  }
+
+  function currentBookmark(name) {
+    return search.makeBookmark({
+      name: name || state.query || SCOPES.find((x) => x.id === state.scope)?.label || 'Saved search',
+      query: state.query,
+      scope: state.scope,
+      sort: state.sort,
+      chipKind: state.chipKind,
+      dirFilter: state.dirFilter,
+      filters: {
+        sizes: [...state.filters.sizes], dates: [...state.filters.dates], flags: [...state.filters.flags],
+      },
+      toggles: { ...state.toggles },
+    });
+  }
+  function saveBookmark() {
+    const nameInput = document.getElementById('bookmarkName');
+    const bm = store.addSaved(currentBookmark(nameInput ? nameInput.value.trim() : ''));
+    if (nameInput) nameInput.value = '';
+    renderBookmarks();
+    ui.toast(`Saved search “${esc(bm.name)}”`, 'good', 'bookmark');
+  }
+  function applyBookmark(bm) {
+    state.scope = bm.scope || 'everything';
+    state.chipKind = bm.chipKind || null;
+    state.dirFilter = bm.dirFilter || '';
+    state.filters.sizes = new Set((bm.filters && bm.filters.sizes) || []);
+    state.filters.dates = new Set((bm.filters && bm.filters.dates) || []);
+    state.filters.flags = new Set((bm.filters && bm.filters.flags) || []);
+    if (bm.toggles) { state.toggles = { ...state.toggles, ...bm.toggles }; syncToggles(); }
+    if (bm.sort) setSort(bm.sort, { silent: true });
+    renderScopes(); renderFilterBar(); syncFilterPopover();
+    ui.hidePopovers();
+    applyQuery(bm.query || '');
+  }
+  function renderBookmarks() {
+    const list = document.getElementById('bookmarkList');
+    if (list) {
+      const saved = store.state.saved || [];
+      list.innerHTML = saved.length ? saved.map((bm) => `
+        <div class="bm-item">
+          <button class="bm-apply" data-bm="${esc(bm.id)}">${icon('bookmark', { size: 13 })}
+            <span><b>${esc(bm.name)}</b><small>${esc(bm.query || bm.scope || '')}</small></span></button>
+          <button class="icon-btn tiny" data-bm-del="${esc(bm.id)}" title="Delete saved search">${icon('close', { size: 11 })}</button>
+        </div>`).join('')
+        : '<div class="bm-empty">No saved searches yet — type a query, name it, save it.</div>';
+      list.querySelectorAll('[data-bm]').forEach((btn) => btn.addEventListener('click', () => {
+        const bm = (store.state.saved || []).find((b) => b.id === btn.dataset.bm);
+        if (bm) applyBookmark(bm);
+      }));
+      list.querySelectorAll('[data-bm-del]').forEach((btn) => btn.addEventListener('click', () => {
+        store.removeSaved(btn.dataset.bmDel);
+        renderBookmarks();
+      }));
+    }
+    const hist = document.getElementById('historyList');
+    if (hist) {
+      const history = (store.state.history || []).slice(0, 12);
+      hist.innerHTML = history.length ? history.map((h) => `
+        <div class="bm-item">
+          <button class="bm-apply" data-hist="${esc(h.query)}">${icon('history', { size: 13 })}
+            <span><b>${esc(U.clampText(h.query, 40))}</b><small>${h.count != null ? fmtNum(h.count) + ' results · ' : ''}${fmtDate(h.ts, 'relative')}</small></span></button>
+          <button class="icon-btn tiny" data-hist-del="${esc(h.id)}" title="Remove from history">${icon('close', { size: 11 })}</button>
+        </div>`).join('')
+        : '<div class="bm-empty">Searches you run (Enter) appear here.</div>';
+      hist.querySelectorAll('[data-hist]').forEach((btn) => btn.addEventListener('click', () => {
+        ui.hidePopovers();
+        applyQuery(btn.dataset.hist);
+      }));
+      hist.querySelectorAll('[data-hist-del]').forEach((btn) => btn.addEventListener('click', () => {
+        store.deleteHistory(btn.dataset.histDel);
+        renderBookmarks();
+        renderHistory();
+      }));
+    }
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════════
+     Status bar + index controls + update check
+     ═══════════════════════════════════════════════════════════════════════ */
+  async function setPaused(paused) {
+    state.paused = paused;
+    store.state.indexOptions.paused = paused;
+    store.persist();
+    if (window.nova?.isDesktop) {
+      const res = paused ? await window.nova.pauseIndex?.() : await window.nova.resumeIndex?.();
+      if (res && res.ok === false) ui.toast('The desktop indexer did not accept that', 'warn', 'info');
+    }
+    refreshIndexStatus();
+    ui.toast(paused ? 'Indexing paused — search still works' : 'Indexing resumed', 'info', paused ? 'pause' : 'play');
+  }
+  function bindStatusBar() {
+    refs.btnPauseIndex?.addEventListener('click', () => setPaused(!state.paused));
+  }
+
+  function syncIndexOptionFields() {
+    const o = store.state.indexOptions || {};
+    const folders = document.getElementById('excludedFolders');
+    const exts = document.getElementById('excludedExtensions');
+    if (folders) folders.value = (o.excludedFolders || []).join('\n');
+    if (exts) exts.value = (o.excludedExtensions || []).join(', ');
+    refreshIndexStatus();
+  }
+
+  function bindIndexControls() {
+    document.getElementById('btnIndexPc')?.addEventListener('click', () => {
+      if (window.nova?.isDesktop) NS.bootstrap.scanThisPc();
+      else { ui.toast('Indexing this PC needs the desktop app — pick a folder here', 'info', 'drive'); indexFolders(); }
+    });
+    document.getElementById('btnRescan')?.addEventListener('click', async () => {
+      if (window.nova?.isDesktop) { NS.bootstrap.scanThisPc(); return; }
+      const n = await NS.bootstrap.refreshKnownFolders();
+      ui.toast(n ? `Rescanned ${n} folder${n === 1 ? '' : 's'}` : 'Nothing to rescan yet — index a folder first', n ? 'good' : 'info', 'refresh');
+    });
+    document.getElementById('btnPauseResume')?.addEventListener('click', () => setPaused(!state.paused));
+    document.getElementById('btnApplyIndexOptions')?.addEventListener('click', async () => {
+      const folders = document.getElementById('excludedFolders').value
+        .split(/\n/).map((x) => x.trim()).filter(Boolean);
+      const exts = document.getElementById('excludedExtensions').value
+        .split(/[,\s]+/).map((x) => x.trim().toLowerCase().replace(/^\./, '')).filter(Boolean);
+      store.state.indexOptions = {
+        ...store.state.indexOptions,
+        excludedFolders: folders,
+        excludedExtensions: exts,
+        includeHidden: !!store.state.settings.showHidden,
+        includeSystem: !!store.state.settings.includeSystem,
+      };
+      store.persist(true);
+      await NS.bootstrap.pushIndexOptions();
+      ui.toast('Index options saved — they apply to the next scan', 'good', 'check');
+    });
+    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => checkForUpdates('updateStatus'));
+    document.getElementById('btnAboutUpdate')?.addEventListener('click', () => checkForUpdates('aboutUpdateStatus'));
+  }
+
+  /* Honest update check: report the real latest, open the release page,
+     never fake-install. Desktop via bridge, browser via GitHub API. */
+  async function checkForUpdates(statusId) {
+    const status = document.getElementById(statusId);
+    const set = (html) => { if (status) status.innerHTML = html; };
+    set('Checking GitHub…');
+    let info = null;
+    try {
+      if (window.nova?.checkUpdate) info = await window.nova.checkUpdate();
+      if (!info || !info.ok || !info.latest) {
+        const res = await fetch('https://api.github.com/repos/Makerxm800/Nova/releases/latest', {
+          headers: { Accept: 'application/vnd.github+json' },
+        });
+        if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+        const data = await res.json();
+        info = {
+          ok: true,
+          current: NS.version,
+          latest: String(data.tag_name || '').replace(/^v/, ''),
+          url: data.html_url,
+        };
+      }
+    } catch (err) {
+      set(`Could not check for updates (${esc(String(err.message || err))}). You are on ${NS.version}.`);
+      return;
+    }
+    const latest = String(info.latest || '').replace(/^v/, '');
+    const newer = latest && latest !== NS.version
+      && latest.localeCompare(NS.version, undefined, { numeric: true }) > 0;
+    if (newer || info.updateAvailable) {
+      set(`<b>${esc(latest)}</b> is available (you have ${NS.version}). <a href="${esc(info.url || 'https://github.com/Makerxm800/Nova/releases')}" target="_blank" rel="noreferrer">Open the release page</a> — Nova never installs by itself.`);
+    } else {
+      set(`You are on the latest release (${NS.version}).`);
+    }
+  }
+
+  /* ═══════════════════════════════════════════════════════════════════════
      Command palette
      ═══════════════════════════════════════════════════════════════════════ */
   const COMMANDS = [
@@ -1908,7 +2439,7 @@
     { id: 'layout', title: 'Toggle list / grid', sub: 'Switch result layout', icon: 'grid', key: `${modKey}1`, run: () => { state.layout = state.layout === 'list' ? 'grid' : 'list'; store.setSettings({ layout: state.layout }); $$('.results-tools [data-layout]').forEach((b) => b.classList.toggle('active', b.dataset.layout === state.layout)); if (state.run) renderResults(state.run); } },
     { id: 'theme', title: 'Toggle theme', sub: 'Dark ↔ light', icon: 'moon', key: `${modKey}⇧L`, run: () => { store.setSettings({ theme: document.documentElement.dataset.theme === 'light' ? 'dark' : 'light' }); applyTheme(); } },
     { id: 'filters', title: 'Open filters', sub: 'Size, dates and flags', icon: 'filter', key: `${modKey}F`, run: () => { syncFilterPopover(); ui.togglePopover('filterPop', refs.btnFilters); } },
-    { id: 'settings', title: 'Open settings', sub: 'Appearance, search and privacy', icon: 'settings', key: `${modKey},`, run: () => { ui.resetSettingsForm(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); } },
+    { id: 'settings', title: 'Open settings', sub: 'Appearance, search and privacy', icon: 'settings', key: `${modKey},`, run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); } },
     { id: 'shortcuts', title: 'Keyboard shortcuts', sub: 'The full map', icon: 'command', key: '?', run: () => ui.openOverlay('shortcutsOverlay') },
     { id: 'history', title: 'Clear search history', sub: 'Wipe local history and recent views', icon: 'history', run: () => { store.clearHistory(); ui.toast('History cleared', 'good', 'history'); } },
     { id: 'rescan', title: 'Rescan this PC', sub: 'Re-walk every indexed drive and folder', icon: 'refresh', run: async () => {
@@ -1916,6 +2447,11 @@
       const n = await NS.bootstrap.refreshKnownFolders();
       ui.toast(n ? `Rescanned ${n} folder${n === 1 ? '' : 's'}` : 'Index a folder first — there is nothing to rescan yet', n ? 'good' : 'info', 'refresh');
     } },
+    { id: 'bookmarks', title: 'Saved searches', sub: 'Bookmarks and search history', icon: 'bookmark', run: () => { renderBookmarks(); ui.togglePopover('bookmarksPop', document.getElementById('btnBookmarks')); } },
+    { id: 'syntax', title: 'Search syntax', sub: 'ext: size: dm: path: regex: and more', icon: 'syntax', key: `${modKey}/`, run: () => ui.togglePopover('syntaxPop', document.getElementById('btnSyntax')) },
+    { id: 'pause', title: 'Pause / resume indexing', sub: 'Search keeps working either way', icon: 'pause', run: () => setPaused(!state.paused) },
+    { id: 'update', title: 'Check for updates', sub: 'Real latest release from GitHub', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); ui.openOverlay('settingsOverlay'); checkForUpdates('updateStatus'); } },
+    { id: 'recent', title: 'Recently opened', sub: 'Files you opened from Nova', icon: 'history', run: () => { state.scope = 'recent'; renderScopes(); renderFilterBar(); runSearch(); } },
     { id: 'clear', title: 'Clear the index', sub: 'Forget every indexed file and folder', icon: 'trash', run: () => {
       store.clearAll();
       runSearch(); renderHero(); refreshMeta(); renderScopes();
@@ -2018,6 +2554,9 @@
       if (document.getElementById('lightbox')?.hidden === false) return;
 
       if (ev.key === 'Escape') {
+        const openPop = ['syntaxPop', 'bookmarksPop', 'filterPop', 'sortPop', 'ctxMenu']
+          .some((id) => { const n = document.getElementById(id); return n && !n.hidden; });
+        if (openPop) { ui.hidePopovers(); ev.preventDefault(); return; }
         if (ui.anyOverlayOpen()) {
           // Overlays own Escape: close the top sheet without touching the query.
           ui.closeTopOverlay();
@@ -2031,7 +2570,8 @@
       }
 
       if (mod && key === 'k' && !ev.shiftKey) { ev.preventDefault(); openPalette(); return; }
-      if (mod && ev.key === ',') { ev.preventDefault(); ui.resetSettingsForm(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); return; }
+      if (mod && ev.key === '/') { ev.preventDefault(); ui.togglePopover('syntaxPop', document.getElementById('btnSyntax')); return; }
+      if (mod && ev.key === ',') { ev.preventDefault(); ui.resetSettingsForm(); syncIndexOptionFields(); ui.renderRoots(rootHandlers); ui.openOverlay('settingsOverlay'); return; }
       if (mod && key === 'o') { ev.preventDefault(); indexFolders(); return; }
       if (mod && key === 'i' && !ev.shiftKey) { ev.preventDefault(); refs.fileInput.click(); return; }
       if (mod && key === 'f') { ev.preventDefault(); if (state.view === 'search' && $('#app').dataset.mode === 'hero') { applyQuery(''); } syncFilterPopover(); ui.togglePopover('filterPop', refs.btnFilters); return; }
@@ -2057,7 +2597,6 @@
 
       if (ev.key === '/' && !typing) { ev.preventDefault(); refs.query.focus(); return; }
       if (ev.key === '?' && !typing) { ev.preventDefault(); ui.openOverlay('shortcutsOverlay'); return; }
-      if (ev.key === '?' && typing) { ui.openOverlay('shortcutsOverlay'); return; }
       if (typing) return;
 
       if (ev.key === 'ArrowDown') { ev.preventDefault(); moveActive(1); return; }
@@ -2133,7 +2672,14 @@
       indexFolders,
       settingChanged: (key) => {
         if (key === 'reducedMotion') applyDensity();
-        if (key === 'showHidden') runSearch();
+        if (key === 'showHidden' || key === 'includeSystem') {
+          store.state.indexOptions.includeHidden = !!store.state.settings.showHidden;
+          store.state.indexOptions.includeSystem = !!store.state.settings.includeSystem;
+          store.persist();
+          NS.bootstrap.pushIndexOptions();
+          ui.resetSettingsForm();
+          runSearch();
+        }
       },
     });
     ui.renderRoots(rootHandlers);
@@ -2151,6 +2697,8 @@
     focusSearch: () => { refs.query.focus(); },
     indexFolders, importFiles, refreshMeta, renderLibrary, boot,
     ingestFiles: (files, label) => ingestFileList(files, label || 'Folder'),
+    ingestBatch, finishIndexing, startWatcher, setIndexing, refreshIndexStatus,
+    afterIndexRestore: () => { runSearch(); renderHero(); refreshMeta(); renderFilterBar(); warmIndex(); },
     ingestNativeScan: (label, result) => {
       // Accept a synthetic folder label so whole-PC scans reuse the same mapper.
       ingestNativeScan(label, result);

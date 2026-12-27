@@ -1,54 +1,196 @@
-name: Build Nova Search installers
+name: Release
+
+# Small, fast downloads: the Rust release profile lives in
+# src-tauri/Cargo.toml (strip symbols, size-lean opt-level, LTO, one codegen
+# unit). A Tauri setup is realistically ~3-6 MB — that is the honest target,
+# not a sub-2 MB native-only installer.
+
 on:
   push:
     tags: ['v*']
   workflow_dispatch:
+
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build ${{ matrix.platform }} installer
+    name: ${{ matrix.label }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - platform: Windows
+          - id: windows-x64
+            label: Windows x64
             os: windows-latest
-            command: npm run dist:win
-          - platform: macOS
-            os: macos-latest
-            command: npm run dist:mac -- --universal
+            rust_target: x86_64-pc-windows-msvc
+            asset_arch: x64
+            tauri_args: --target x86_64-pc-windows-msvc --bundles nsis
+          - id: windows-x86
+            label: Windows x86
+            os: windows-latest
+            rust_target: i686-pc-windows-msvc
+            asset_arch: x86
+            tauri_args: --target i686-pc-windows-msvc --bundles nsis
+          - id: macos-arm64
+            label: macOS arm64
+            os: macos-15
+            rust_target: aarch64-apple-darwin
+            asset_arch: arm64
+            tauri_args: --target aarch64-apple-darwin --bundles dmg
+          - id: macos-x64
+            label: macOS x64
+            os: macos-15-intel
+            rust_target: x86_64-apple-darwin
+            asset_arch: x64
+            tauri_args: --target x86_64-apple-darwin --bundles dmg
+          - id: linux-x64
+            label: Linux x64
+            os: ubuntu-24.04
+            rust_target: ''
+            asset_arch: x64
+            tauri_args: --bundles appimage,deb
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
-          node-version: 20
+          node-version: 24
           cache: npm
-      - run: npm ci
-      - run: ${{ matrix.command }}
-      - uses: actions/upload-artifact@v4
+      - name: Install Tauri system dependencies (Linux)
+        if: matrix.id == 'linux-x64'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libappindicator3-dev librsvg2-dev patchelf libssl-dev
+      - name: Install Rust (with target)
+        if: matrix.rust_target != ''
+        uses: dtolnay/rust-toolchain@stable
         with:
-          name: nova-${{ matrix.platform }}
-          path: dist/*
+          targets: ${{ matrix.rust_target }}
+      - name: Install Rust
+        if: matrix.rust_target == ''
+        uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.id }}
+      - run: npm ci
+      # No tagName/releaseId: tauri-action only builds. Assets are renamed
+      # below and published once by the release job, with exact names.
+      - name: Build with Tauri
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          projectPath: .
+          uploadUpdaterJson: false
+          args: ${{ matrix.tauri_args }}
+      - name: Collect and rename assets
+        shell: bash
+        env:
+          MATRIX_ID: ${{ matrix.id }}
+          RUST_TARGET: ${{ matrix.rust_target }}
+          ASSET_ARCH: ${{ matrix.asset_arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          if [ -n "$RUST_TARGET" ]; then
+            REL="src-tauri/target/$RUST_TARGET/release"
+          else
+            REL="src-tauri/target/release"
+          fi
+          case "$MATRIX_ID" in
+            windows-*)
+              setup_src="$(find "$REL/bundle/nsis" -maxdepth 1 -name '*.exe' | head -n 1)"
+              test -n "$setup_src"
+              cp "$setup_src" "release-assets/Nova-Search-2.0.0-windows-$ASSET_ARCH-setup.exe"
+              # Portable: the built app exe itself (never the NSIS installer).
+              # Cargo package name is expected to be nova-search, but glob for
+              # any non-installer exe so a rename does not break packaging.
+              exe_src="$(find "$REL" -maxdepth 1 -name '*.exe' ! -iname '*setup*' | head -n 1)"
+              test -n "$exe_src"
+              mkdir -p portable
+              cp "$exe_src" "portable/Nova Search.exe"
+              powershell -NoProfile -Command "Compress-Archive -Path 'portable/Nova Search.exe' -DestinationPath 'release-assets/Nova-Search-2.0.0-windows-$ASSET_ARCH-portable.zip' -Force"
+              ;;
+            macos-*)
+              dmg_src="$(find "$REL/bundle/dmg" -maxdepth 1 -name '*.dmg' | head -n 1)"
+              test -n "$dmg_src"
+              cp "$dmg_src" "release-assets/Nova-Search-2.0.0-macos-$ASSET_ARCH.dmg"
+              ;;
+            linux-*)
+              appimage_src="$(find "$REL/bundle/appimage" -maxdepth 1 -name '*.AppImage' | head -n 1)"
+              deb_src="$(find "$REL/bundle/deb" -maxdepth 1 -name '*.deb' | head -n 1)"
+              test -n "$appimage_src"
+              test -n "$deb_src"
+              cp "$appimage_src" "release-assets/Nova-Search-2.0.0-linux-x64.AppImage"
+              cp "$deb_src" "release-assets/Nova-Search-2.0.0-linux-x64.deb"
+              ;;
+            *)
+              echo "Unknown matrix id: $MATRIX_ID" >&2
+              exit 1
+              ;;
+          esac
+          ls -lh release-assets
+          test "$(find release-assets -type f | wc -l)" -ge 1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: nova-${{ matrix.id }}
+          path: release-assets/*
           if-no-files-found: error
           retention-days: 7
+
   release:
+    name: Publish release
+    # workflow_dispatch builds and uploads artifacts only; publishing
+    # happens on a v* tag so a manual test run can never ship a release.
     if: startsWith(github.ref, 'refs/tags/v')
     needs: build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      # The notes file lives in the repo, so it has to be checked out or
-      # body_path silently resolves to nothing and the release body ships empty.
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      # Checked out so body_path can read docs/release-notes.md.
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
         with:
           path: release-assets
           merge-multiple: true
-      - name: Publish installers
-        uses: softprops/action-gh-release@v2
+      - name: Verify all release assets are present
+        shell: bash
+        run: |
+          set -euo pipefail
+          for f in \
+            Nova-Search-2.0.0-windows-x64-setup.exe \
+            Nova-Search-2.0.0-windows-x64-portable.zip \
+            Nova-Search-2.0.0-windows-x86-setup.exe \
+            Nova-Search-2.0.0-windows-x86-portable.zip \
+            Nova-Search-2.0.0-macos-arm64.dmg \
+            Nova-Search-2.0.0-macos-x64.dmg \
+            Nova-Search-2.0.0-linux-x64.AppImage \
+            Nova-Search-2.0.0-linux-x64.deb; do
+            test -s "release-assets/$f" || { echo "Missing asset: $f" >&2; exit 1; }
+          done
+          ls -lh release-assets
+      - name: Publish Nova Search 2.0.0
+        uses: softprops/action-gh-release@v3
         with:
-          name: Nova Search 2.0.0 Beta 4
+          name: Nova Search 2.0.0
+          tag_name: ${{ github.ref_name }}
           body_path: docs/release-notes.md
-          prerelease: true
-          files: release-assets/*
+          generate_release_notes: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          files: |
+            release-assets/Nova-Search-2.0.0-windows-x64-setup.exe
+            release-assets/Nova-Search-2.0.0-windows-x64-portable.zip
+            release-assets/Nova-Search-2.0.0-windows-x86-setup.exe
+            release-assets/Nova-Search-2.0.0-windows-x86-portable.zip
+            release-assets/Nova-Search-2.0.0-macos-arm64.dmg
+            release-assets/Nova-Search-2.0.0-macos-x64.dmg
+            release-assets/Nova-Search-2.0.0-linux-x64.AppImage
+            release-assets/Nova-Search-2.0.0-linux-x64.deb

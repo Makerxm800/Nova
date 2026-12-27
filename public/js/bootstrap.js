@@ -1,17 +1,15 @@
 /* =========================================================================
    NOVA SEARCH — bootstrap.js
-   First-run experience for the real thing.
+   The indexing contract (Everything-class system, Nova's own app):
 
-   Nova is not a demo: it indexes the computer it runs on. This module owns
-   that contract —
-
-     • in the Electron shell, the main process walks the drives itself and
-       streams results back, so there is nothing to click;
-     • in a browser, the File System Access API can only hand over a folder
-       after a user gesture, so Nova asks once, remembers the handle, and
-       re-indexes in the background on every launch after that.
-
-   It also publishes the capacity line the interface shows under the field.
+     • Desktop first open: auto-index ALL drives in the background, no file
+       cap anywhere. Search is usable WHILE indexing — streamed batches land
+       in the index and results refresh live ("Indexing… N files").
+     • Desktop later opens: load_index() first, results instant, NO automatic
+       rescan when a persistent index exists. The watcher keeps it current;
+       rescans are manual.
+     • Browser: restore the IndexedDB index, then re-walk granted folders.
+       First run asks for a folder (File System Access needs a gesture).
    ========================================================================= */
 (function () {
   'use strict';
@@ -20,14 +18,12 @@
 
   const FIRST_RUN_KEY = 'nova-search:first-run-done';
 
-  /* ------------------------- engine capability --------------------------- */
   function engine() {
     if (window.nova?.isDesktop) return 'desktop';
     if (window.showDirectoryPicker) return 'directory';
     return 'drop';
   }
 
-  /* Labels used in the hero and the field footer. */
   function capacity() {
     const kind = engine();
     const indexed = store.state.entries.length;
@@ -46,73 +42,124 @@
     };
   }
 
-  /* --------------------------- first run --------------------------------- */
   function isFirstRun() {
     try {
       if (localStorage.getItem(FIRST_RUN_KEY)) return false;
     } catch {}
     return store.state.entries.length === 0;
   }
-
   function markFirstRunDone() {
     try { localStorage.setItem(FIRST_RUN_KEY, String(Date.now())); } catch {}
   }
 
-  /* Ask the shell to index the machine. No-op in a browser. */
+  /* Push the user's index options (exclusions, hidden/system) to the shell. */
+  async function pushIndexOptions() {
+    if (!window.nova?.setIndexOptions) return;
+    const o = store.state.indexOptions || {};
+    try {
+      await window.nova.setIndexOptions({
+        excludedFolders: o.excludedFolders || [],
+        excludedExtensions: o.excludedExtensions || [],
+        includeHidden: !!(o.includeHidden || store.state.settings.showHidden),
+        includeSystem: !!o.includeSystem,
+      });
+    } catch {}
+  }
+
+  /**
+   * Index this PC (all drives). Streams: progress events may carry entry
+   * batches which are ingested immediately, so search works during the scan.
+   * The final result is merged whole — never capped, never sliced.
+   */
   async function scanThisPc(opts = {}) {
     if (!window.nova?.isDesktop) return { ok: false, reason: 'not-desktop' };
     const api = window.nova;
     if (!api.scanComputer) return { ok: false, reason: 'unsupported' };
-    const stop = NS.ui.toast(`Indexing this PC…`, 'info', 'drive', 120000);
+    await pushIndexOptions();
+    NS.app?.setIndexing?.(true, 0);
+    let streamed = 0;
+    const off = api.onScanProgress ? api.onScanProgress((p) => {
+      if (p.entries && p.entries.length) {
+        streamed += p.entries.length;
+        NS.app?.ingestBatch?.(p.entries, p.root || 'This PC');
+      }
+      NS.app?.setIndexing?.(true, Math.max(p.count || 0, store.state.entries.length));
+      if (opts.onProgress) opts.onProgress(p);
+    }) : null;
     try {
-      const result = await api.scanComputer({ onProgress: opts.onProgress });
-      stop();
+      const result = await api.scanComputer();
+      if (off) off();
+      NS.app?.setIndexing?.(false, store.state.entries.length);
       if (!result || !result.ok) {
-        NS.ui.toast('Could not read the drives — index a folder instead', 'warn', 'info');
+        if (!streamed) NS.ui.toast('Could not read the drives — index a folder instead', 'warn', 'info');
         return result || { ok: false };
       }
-      const mapped = NS.app.ingestNativeScan?.('This PC', result);
+      if (result.entries && result.entries.length) {
+        NS.app.ingestNativeScan?.('This PC', result);
+      } else {
+        NS.app?.finishIndexing?.('This PC');
+      }
       markFirstRunDone();
-      NS.ui.toast(`Indexed <b>${NS.util.fmtNum(result.entries.length)}</b> files from this PC`, 'good', 'check');
-      return { ok: true, count: result.entries.length, mapped };
+      if (!opts.quiet) {
+        NS.ui.toast(`Indexed <b>${NS.util.fmtNum(store.state.entries.length)}</b> files from this PC`, 'good', 'check');
+      }
+      return { ok: true, count: store.state.entries.length };
     } catch (err) {
-      stop();
+      if (off) off();
+      NS.app?.setIndexing?.(false, store.state.entries.length);
       NS.ui.toast('Indexing failed — index a folder instead', 'warn', 'info');
       return { ok: false, error: String(err) };
     }
   }
 
-  /* Re-index remembered browser folders silently (permission may be granted). */
   async function refreshKnownFolders() {
     if (!NS.app?.refreshFolders) return 0;
     try { return await NS.app.refreshFolders(); } catch { return 0; }
   }
 
-  /* Run automatically on launch when it is safe to do so. */
+  /**
+   * Launch sequence.
+   * Desktop: load_index() FIRST. If a persistent index exists, use it as-is
+   * (instant results, watcher updates only — no automatic rescan). Only a
+   * truly empty index triggers the first all-drives background scan.
+   * Browser: restore IndexedDB index, then refresh granted folders.
+   */
   async function autoStart() {
     if (engine() === 'desktop') {
-      const roots = Object.keys(store.state.roots || {}).filter((k) => store.state.roots[k]);
-      if (!roots.length) { await scanThisPc(); return; }
-      // Already indexed once: refresh quietly in the background. The result has
-      // to be ingested or the scan is wasted (and never repairs a trimmed index).
+      await pushIndexOptions();
+      NS.app?.startWatcher?.();
+      let loaded = 0;
       try {
-        const result = await window.nova.scanComputer?.({ quiet: true });
+        const result = await window.nova.loadIndex?.();
         if (result && result.ok && result.entries && result.entries.length) {
-          NS.app.ingestNativeScan?.('This PC', result);
+          NS.app.ingestNativeScan?.('This PC', { ...result, quiet: true });
+          loaded = result.entries.length;
+          if (result.lastScan) store.state.lastScan = result.lastScan;
           markFirstRunDone();
         }
       } catch {}
-      return;
+      if (loaded > 0 || store.state.entries.length > 0) {
+        NS.app?.refreshIndexStatus?.();
+        return { source: 'persistent-index', count: store.state.entries.length };
+      }
+      // First open ever: index every drive in the background.
+      scanThisPc();
+      return { source: 'first-scan' };
+    }
+    const restored = await store.loadEntriesIDB().catch(() => 0);
+    if (restored) {
+      NS.app?.afterIndexRestore?.();
     }
     if (engine() === 'directory') {
       const n = await refreshKnownFolders();
       if (n) NS.ui.toast(`Rescanned ${n} folder${n === 1 ? '' : 's'}`, 'good', 'refresh');
     }
+    return { source: 'browser', count: store.state.entries.length };
   }
 
   NS.bootstrap = {
     engine, capacity, isFirstRun, markFirstRunDone,
-    scanThisPc, refreshKnownFolders, autoStart,
+    scanThisPc, refreshKnownFolders, autoStart, pushIndexOptions,
     FIRST_RUN_KEY,
   };
 })();

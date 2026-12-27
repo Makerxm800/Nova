@@ -206,6 +206,7 @@
     return NS.player.audioMarkup(entry, key, {
       onPrev: () => queueStep(-1),
       onNext: () => queueStep(1),
+      onShuffle: (on) => { queueShuffle = on; },
       onJump: (i) => queueJump(i),
       onOpen: () => openLightbox(entry),
       queueList: queue,
@@ -235,9 +236,16 @@
       if (at >= 0) queueIndex = at;
     }
   }
+  let queueShuffle = false;
   function queueStep(dir) {
     if (queue.length < 2) { NS.ui.toast('No other playable audio in these results', 'info', 'music'); return; }
     if (queueIndex < 0) queueIndex = 0;
+    if (queueShuffle && dir > 0) {
+      let next = queueIndex;
+      while (next === queueIndex) next = Math.floor(Math.random() * queue.length);
+      queueJump(next);
+      return;
+    }
     queueJump((queueIndex + dir + queue.length) % queue.length);
   }
 
@@ -279,6 +287,7 @@
     const player = NS.player.mount(host, entry, {
       onPrev: () => queueStep(-1),
       onNext: () => queueStep(1),
+      onShuffle: (on) => { queueShuffle = on; },
       onJump: (i) => queueJump(i),
       onOpen: () => openLightbox(entry),
     });
@@ -319,7 +328,10 @@
       return `<div class="pv-note" style="max-height:240px">${esc(pretty.slice(0, 4000))}</div>`;
     }
     if (['js', 'mjs', 'cjs', 'ts', 'mts', 'cts', 'tsx', 'jsx', 'css', 'scss', 'html', 'htm', 'py', 'rb', 'go', 'rs', 'java', 'sql', 'sh', 'bash', 'yml', 'yaml', 'toml', 'xml', 'vue', 'svelte', 'php', 'c', 'cpp', 'h'].includes(ext)) {
-      return `<div class="pv-note code" style="max-height:300px;padding:0;border:0;background:transparent"><pre style="margin:0;padding:13px;border-radius:12px;border:1px solid var(--line);background:var(--panel);max-height:300px;overflow:auto">${highlightCode(content, ext)}</pre></div>`;
+      const lines = content.split(/\r?\n/).length;
+      const gutter = Array.from({ length: Math.min(lines, 400) }, (_, i) => i + 1).join('\n');
+      return `<div class="pv-note code"><div class="code-wrap"><pre class="code-gutter" aria-hidden="true">${gutter}</pre><pre class="code-body">${highlightCode(content, ext)}</pre></div>
+        <div class="code-foot"><span>${esc(ext.toUpperCase())} · ${NS.util.fmtNum(lines)} lines</span><button class="ghost-btn small" data-copy-code>Copy</button></div></div>`;
     }
     return `<div class="pv-note" style="max-height:240px">${esc(content.slice(0, 4000))}${content.length > 4000 ? '\n…' : ''}</div>`;
   }
@@ -327,10 +339,10 @@
   function pdfBlock(entry) {
     const pages = (entry.meta && entry.meta.pages) || 1;
     const content = entry.content;
-    if (entry.url && /\.pdf$/i.test(entry.url)) {
+    if (entry.url) {
       return `<div style="width:100%;padding:10px;background:var(--panel)">
         <iframe src="${esc(entry.url)}" title="PDF preview" style="width:100%;height:320px;border:1px solid var(--line);border-radius:10px;background:#fff"></iframe>
-        <div style="display:flex;justify-content:space-between;padding:7px 4px 0;font-family:var(--font-mono);font-size:9px;color:var(--faint)"><span>embedded PDF · ${pages} pages</span><span>scroll inside</span></div>
+        <div style="display:flex;justify-content:space-between;padding:7px 4px 0;font-family:var(--font-mono);font-size:9px;color:var(--faint)"><span>embedded PDF${entry.meta && entry.meta.pages ? ' · ' + pages + ' pages' : ''}</span><span>scroll inside</span></div>
       </div>`;
     }
     const sample = content
@@ -339,34 +351,64 @@
           <div style="white-space:pre-wrap">${esc(content.slice(0, 900))}</div>
           <div style="border-top:1px solid #dcd8cc;margin-top:14px;padding-top:6px;font-size:7.5px;color:#9b97a4;font-family:var(--font-mono)">rendered from extracted text</div>
         </div>`
-      : `<div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:22px;color:var(--muted);font-size:11px">${icon('pdf', { size: 40 })}<span>PDF artwork is not stored locally</span></div>`;
+      : `<div style="display:flex;flex-direction:column;align-items:center;gap:8px;padding:22px;color:var(--muted);font-size:11px">${icon('pdf', { size: 40 })}<span>PDF bytes not loaded — open it in its native app</span></div>`;
     return `<div style="padding:14px;display:grid;place-items:center;background:repeating-linear-gradient(45deg,var(--panel),var(--panel) 10px,transparent 10px,transparent 20px)">${sample}</div>`;
   }
 
   function sheetBlock(entry) {
     if (entry.content && /[,;\t]/.test(entry.content) && /\n/.test(entry.content)) {
-      return csvTable(entry.content);
+      const rows = parseCSV(entry.content.replace(/\t/g, ','));
+      const cols = rows[0] ? rows[0].length : 0;
+      return `<div class="xlsx-head">${icon('sheet', { size: 13 })}<b>${NS.util.fmtNum(Math.max(0, rows.length - 1))} rows · ${cols} columns</b><span>first ${Math.min(60, rows.length)} shown</span></div>`
+        + csvTable(entry.content.replace(/\t/g, ','));
     }
     return `<div class="pv-note">${esc(entry.content || 'Workbook metadata only.\nSheets: ' + ((entry.meta && entry.meta.sheets) || 1))}</div>`;
   }
 
   function fontBlock(entry) {
     const family = (entry.meta && entry.meta.family) || NS.util.trimExt(entry.name);
-    return `<div class="font-specimen" style="padding:18px 16px;border-radius:12px;border:1px solid var(--line);background:var(--panel);display:flex;flex-direction:column;gap:10px">
-      <div style="font-family:var(--font-display);font-size:34px;line-height:1.1;letter-spacing:-0.02em;color:var(--text)">Aa Bb Cc</div>
-      <div style="font-size:15px;color:var(--text-2);letter-spacing:.01em">${esc(family)} — 0123456789</div>
-      <div style="font-size:11px;color:var(--muted);line-height:1.7">The quick brown fox jumps over the lazy dog.<br>THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG.</div>
-      <div style="font-family:var(--font-mono);font-size:9px;color:var(--faint);border-top:1px solid var(--line);padding-top:8px">Substituted specimen — install the file to see its real glyphs.</div>
+    const faceId = 'nova-font-' + NS.util.hashString(entry.path || entry.name);
+    if (entry.url && typeof FontFace !== 'undefined' && document.fonts) {
+      try {
+        const face = new FontFace(faceId, `url("${entry.url}")`);
+        face.load().then((loaded) => {
+          document.fonts.add(loaded);
+          document.querySelectorAll(`[data-font-face="${faceId}"]`).forEach((n) => { n.style.fontFamily = `'${faceId}', var(--font-display)`; });
+          const note = document.querySelector(`[data-font-note="${faceId}"]`);
+          if (note) note.textContent = 'Real glyphs from this font file.';
+        }).catch(() => {});
+      } catch {}
+    }
+    return `<div class="font-specimen">
+      <div class="font-aa" data-font-face="${faceId}">Aa Bb Cc</div>
+      <div class="font-line" data-font-face="${faceId}">${esc(family)} — 0123456789</div>
+      <div class="font-pangram" data-font-face="${faceId}">The quick brown fox jumps over the lazy dog.<br>THE QUICK BROWN FOX JUMPS OVER THE LAZY DOG.</div>
+      <div class="font-sizes" data-font-face="${faceId}"><span style="font-size:22px">Nova 22</span><span style="font-size:16px">Nova 16</span><span style="font-size:12px">Nova 12</span></div>
+      <div class="font-note" data-font-note="${faceId}">${entry.url ? 'Loading the real glyphs…' : 'Substituted specimen — the font bytes are not loaded.'}</div>
     </div>`;
   }
 
   function archiveBlock(entry) {
     const m = entry.meta || {};
-    return `<div style="padding:16px;display:flex;flex-direction:column;align-items:center;gap:10px;text-align:center">
-      <div style="width:64px;height:64px;border-radius:16px;display:grid;place-items:center;color:${describe(entry.name).color};background:color-mix(in srgb,${describe(entry.name).color} 12%,transparent);border:1px solid color-mix(in srgb,${describe(entry.name).color} 24%,transparent)">${icon('archive', { size: 30 })}</div>
-      <div style="font-size:12px;color:var(--text-2);font-weight:550">${m.entries ? NS.util.fmtNum(m.entries) + ' entries' : 'Archive container'}</div>
-      <div style="font-family:var(--font-mono);font-size:10px;color:var(--faint)">${esc(m.method || '')}${m.format ? ' · ' + m.format : ''}</div>
-      <div style="font-size:10.5px;color:var(--faint);max-width:220px">Contents are listed by name. Files are never extracted or uploaded.</div>
+    const listing = Array.isArray(m.archiveEntries) ? m.archiveEntries
+      : (entry.content ? String(entry.content).split(/\r?\n/).filter(Boolean) : []);
+    if (listing.length) {
+      const rows = listing.map((item) => {
+        const name = typeof item === 'string' ? item : (item.name || item.path || '');
+        const size = typeof item === 'object' && item.size != null ? fmtBytes(item.size) : '';
+        const isDir = name.endsWith('/') || (typeof item === 'object' && item.isDir);
+        return `<div class="archive-row">${icon(isDir ? 'folder' : 'file', { size: 13 })}<span title="${esc(name)}">${esc(name)}</span><b>${esc(size)}</b></div>`;
+      }).join('');
+      return `<div class="archive-list">
+        <div class="archive-head">${icon('archive', { size: 14 })}<b>${NS.util.fmtNum(listing.length)} entries</b><span>listed, never extracted</span></div>
+        <div class="archive-rows">${rows}</div>
+      </div>`;
+    }
+    return `<div class="archive-empty">
+      <div class="archive-ic" style="color:${describe(entry.name).color}">${icon('archive', { size: 30 })}</div>
+      <div class="archive-title">${m.entries ? NS.util.fmtNum(m.entries) + ' entries' : 'Archive container'}</div>
+      <div class="archive-sub">${esc(m.method || '')}${m.format ? ' · ' + esc(m.format) : ''}</div>
+      <p>Contents are listed by name when the desktop shell reads the archive. Files are never extracted or uploaded.</p>
     </div>`;
   }
 
@@ -435,6 +477,12 @@
     if (m.rows) rows.push(['Rows', NS.util.fmtNum(m.rows)]);
     if (m.entries) rows.push(['Entries', NS.util.fmtNum(m.entries)]);
     if (m.codec) rows.push(['Codec', m.codec]);
+    if (entry.created) rows.push(['Created', fmtDate(entry.created, 'long')]);
+    const rc = NS.store && NS.store.state.runCounts && NS.store.state.runCounts[entry.path];
+    if (rc && rc.count) rows.push(['Opened', `${rc.count}× · ${fmtDate(rc.last, 'relative')}`]);
+    if (entry.starred) rows.push(['Starred', 'yes']);
+    if (entry.pinned) rows.push(['Pinned', 'yes']);
+    rows.push(['Path', entry.path || '—']);
     if (entry.source === 'native') rows.push(['Indexed', 'this machine']);
     return rows.map(([k, v]) => `<div class="pm${String(v).length > 26 ? ' wide' : ''}"><span>${esc(k)}</span><b title="${esc(String(v))}">${esc(String(v))}</b></div>`).join('');
   }
@@ -498,7 +546,22 @@
 
   function wireMedia(container, entry) {
     const img = container.querySelector('[data-lb-open]');
-    if (img) img.addEventListener('click', () => openLightbox(entry));
+    if (img) {
+      img.addEventListener('click', () => openLightbox(entry));
+      img.addEventListener('load', () => {
+        if (img.naturalWidth && entry.meta) {
+          entry.meta.width = img.naturalWidth;
+          entry.meta.height = img.naturalHeight;
+          const ctx = container._novaCtx;
+          if (ctx && ctx.meta) ctx.meta.innerHTML = metaRows(entry);
+        }
+      }, { once: true });
+    }
+    const copyBtn = container.querySelector('[data-copy-code]');
+    if (copyBtn) copyBtn.addEventListener('click', () => {
+      NS.util.copyText(String(entry.content || '')).then((ok) =>
+        NS.ui.toast(ok ? 'Copied to clipboard' : 'Clipboard unavailable', ok ? 'good' : 'warn', 'copy'));
+    });
     const host = container.querySelector('[data-player]');
     if (host) {
       const wrap = host.closest('.pv-media-wrap') || container;
@@ -536,6 +599,7 @@
     if (lightboxState.index < 0) lightboxState.index = 0;
     const current = lightboxState.list[lightboxState.index] || entry;
     renderLightbox(current);
+    lb.classList.remove('closing');
     lb.hidden = false;
     document.body.style.overflow = 'hidden';
   }
@@ -549,6 +613,7 @@
     if (!stage) return;
     lightboxState.entry = entry;
     lightboxState.zoom = 1;
+    lightboxState.pan = { x: 0, y: 0 };
     if (zoomEl) zoomEl.textContent = '100%';
     if (title) title.innerHTML = `${esc(entry.name)}<small>${esc(d.label)} · ${fmtBytes(entry.size)}</small>`;
     // Zoom belongs to images only — it made no sense over a video transport.
@@ -601,11 +666,13 @@
 
   function closeLightbox() {
     const lb = document.getElementById('lightbox');
-    if (!lb) return;
+    if (!lb || lb.hidden) return;
     const stage = document.getElementById('lbStage');
     if (stage) NS.player.unmountAll(stage);
-    lb.hidden = true;
     document.body.style.overflow = '';
+    if (NS.ui.reducedMotion()) { lb.hidden = true; return; }
+    lb.classList.add('closing');
+    setTimeout(() => { lb.hidden = true; lb.classList.remove('closing'); }, 200);
   }
 
   let zoomBound = false;
@@ -619,8 +686,10 @@
       lightboxState.zoom = NS.util.clamp(value, 0.25, 4);
       const img = document.getElementById('lbImage');
       if (img) {
-        img.style.transform = `scale(${lightboxState.zoom})`;
-        img.style.cursor = lightboxState.zoom > 1 ? 'grab' : 'default';
+        const pan = lightboxState.pan || { x: 0, y: 0 };
+        if (lightboxState.zoom <= 1) { pan.x = 0; pan.y = 0; }
+        img.style.transform = `translate(${pan.x}px, ${pan.y}px) scale(${lightboxState.zoom})`;
+        img.style.cursor = lightboxState.zoom > 1 ? 'grab' : 'zoom-in';
       }
       const label = document.querySelector('#lbZoom');
       if (label) label.textContent = `${Math.round(lightboxState.zoom * 100)}%`;
@@ -645,16 +714,47 @@
     document.getElementById('lbDownload')?.addEventListener('click', () => {
       const e = lightboxState.entry;
       if (!e) return;
-      if (e.url) { NS.util.downloadBlob(e.url, e.name); return; }
+      if (e.url) {
+        const a = document.createElement('a');
+        a.href = e.url; a.download = e.name;
+        document.body.append(a); a.click(); a.remove();
+        return;
+      }
       if (e.content != null) {
         NS.util.downloadBlob(new Blob([String(e.content)], { type: 'text/plain' }), e.name.replace(/\.[^.]+$/, '') + '.txt');
         NS.toast?.('Saved extracted text', 'good');
         return;
       }
-      NS.toast?.('This sample has no stored bytes to save', 'warn');
+      NS.toast?.('No stored bytes to save for this file', 'warn');
     });
     lb?.addEventListener('click', (ev) => {
       if (ev.target === lb) closeLightbox();
+    });
+    const stage = document.getElementById('lbStage');
+    let panDrag = null;
+    stage?.addEventListener('pointerdown', (ev) => {
+      const img = document.getElementById('lbImage');
+      if (!img || ev.target !== img || lightboxState.zoom <= 1) return;
+      panDrag = { x: ev.clientX, y: ev.clientY, pan: { ...(lightboxState.pan || { x: 0, y: 0 }) } };
+      img.setPointerCapture?.(ev.pointerId);
+      img.style.cursor = 'grabbing';
+    });
+    stage?.addEventListener('pointermove', (ev) => {
+      if (!panDrag) return;
+      lightboxState.pan = {
+        x: panDrag.pan.x + (ev.clientX - panDrag.x),
+        y: panDrag.pan.y + (ev.clientY - panDrag.y),
+      };
+      setZoom(lightboxState.zoom);
+    });
+    stage?.addEventListener('pointerup', () => { panDrag = null; });
+    stage?.addEventListener('wheel', (ev) => {
+      if (!lightboxState.canZoom) return;
+      ev.preventDefault();
+      setZoom(lightboxState.zoom * (ev.deltaY < 0 ? 1.12 : 0.89));
+    }, { passive: false });
+    stage?.addEventListener('dblclick', (ev) => {
+      if (ev.target.id === 'lbImage') setZoom(lightboxState.zoom > 1 ? 1 : 2);
     });
     document.addEventListener('keydown', (ev) => {
       if (document.getElementById('lightbox')?.hidden !== false) return;
