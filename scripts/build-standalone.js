@@ -2,7 +2,7 @@
 /* =========================================================================
    NOVA SEARCH — build-standalone.js
    Produces `Nova Search.html`: one file, zero dependencies, zero network.
-   CSS, every JS module, fonts, artwork and the demo audio/video are inlined
+   CSS, every JS module, fonts and artwork are inlined
    as data URLs, so the app runs by double-clicking it — no npm, no server,
    no install step of any kind.
    ========================================================================= */
@@ -28,7 +28,7 @@ function dataUri(rel) {
 }
 
 /* ------------------------------ assets ---------------------------------- */
-// Only the sample media ships inline; everything else is generated at runtime.
+// Fonts + icon ship inline; everything else is generated at runtime.
 const ASSET_REFS = [
   'assets/fonts/space-grotesk-latin-wght-normal.woff2',
   'assets/fonts/inter-latin-wght-normal.woff2',
@@ -62,7 +62,7 @@ css = css.replace(/url\((['"]?)([^'")]+)\1\)/g, (full, quote, ref) => {
 });
 
 /* -------------------------------- js ------------------------------------ */
-const ORDER = ['core', 'store', 'search', 'player', 'bootstrap', 'preview', 'ui', 'app'];
+const ORDER = ['tauri-bridge', 'core', 'store', 'search', 'player', 'bootstrap', 'preview', 'ui', 'app'];
 let js = ORDER.map((name) => {
   const src = read(path.join(pub, 'js', `${name}.js`));
   // Guard against a stray </script> inside a string breaking the inline tag.
@@ -75,7 +75,7 @@ let html = read(path.join(pub, 'index.html'));
 html = html.replace(/<link rel="stylesheet" href="css\/style\.css">/, () => `<style>\n${css}\n</style>`);
 html = html.replace(/<link rel="preload"[^>]*>\s*/g, '');
 html = html.replace(/<link rel="icon"[^>]*>/, () => `<link rel="icon" href="${assetMap['assets/icon.svg']}">`);
-html = html.replace(/<script src="js\/[a-z]+\.js"><\/script>\s*/g, '');
+html = html.replace(/<script src="js\/[a-z-]+\.js"><\/script>\s*/g, '');
 html = html.replace('</body>', () => `<script>\n${js}\n</script>\n</body>`);
 
 /* --------------------------- runtime shim ------------------------------- */
