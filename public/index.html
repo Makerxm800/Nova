@@ -22,23 +22,24 @@
   </div>
 
   <!-- ── titlebar ─────────────────────────────────────────────── -->
-  <header class="titlebar" id="titlebar">
-    <div class="tb-left">
-      <span class="tb-mark" id="tbMark"></span>
-      <span class="tb-word">NOVA<em>SEARCH</em></span>
+  <header class="titlebar" id="titlebar" data-tauri-drag-region="deep">
+    <div class="tb-left" data-tauri-drag-region>
+      <span class="tb-mark" id="tbMark" data-tauri-drag-region></span>
+      <span class="tb-word" data-tauri-drag-region>NOVA<em data-tauri-drag-region>SEARCH</em></span>
     </div>
-    <div class="tb-mid">
-      <span class="tb-dot"></span>
-      <span id="tbIndex">Local index ready</span>
+    <div class="tb-mid" data-tauri-drag-region>
+      <span class="tb-dot" data-tauri-drag-region></span>
+      <span id="tbIndex" data-tauri-drag-region>Local index ready</span>
     </div>
-    <div class="tb-right">
+    <div class="tb-right" data-tauri-drag-region>
       <span class="tb-privacy" id="tbPrivacy"></span>
       <div class="win-ctrls">
         <button class="win-btn" data-win="min" aria-label="Minimise" title="Minimise">
           <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M0 5h10"/></svg>
         </button>
         <button class="win-btn" data-win="max" aria-label="Maximise" title="Maximise">
-          <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg>
+          <svg class="win-ic-max" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><rect x="0.5" y="0.5" width="9" height="9" rx="1"/></svg>
+          <svg class="win-ic-restore" viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><rect x="2.5" y="0.5" width="7" height="7" rx="1"/><path d="M7.5 9.5h-7v-7"/></svg>
         </button>
         <button class="win-btn danger" data-win="close" aria-label="Close" title="Close">
           <svg viewBox="0 0 10 10" fill="none" stroke="currentColor" stroke-linecap="round" aria-hidden="true"><path d="M0 0l10 10M10 0L0 10"/></svg>
@@ -386,6 +387,14 @@
 
       <section class="set-group" id="indexGroup">
         <h3>Index</h3>
+        <div class="set-row scan-scope-row"><div><b>What Nova indexes</b><small id="scanScopeNote">Choose what Nova indexes.</small></div>
+          <div class="seg scan-scope-seg" id="setScanScope" role="group" aria-label="What Nova indexes">
+            <button class="seg-btn" data-scan-scope="all" aria-pressed="false"><span data-icon="drive"></span>Scan all drives</button>
+            <button class="seg-btn" data-scan-scope="folders" aria-pressed="false"><span data-icon="folderPlus"></span>Choose folders</button>
+          </div>
+        </div>
+        <div class="root-list scan-path-list" id="scanPathList"></div>
+        <button class="ghost-btn wide" id="btnAddScanPath"><span data-icon="plus"></span>Add folder…</button>
         <p class="set-note" id="indexStatusLine">Index status…</p>
         <div class="set-actions">
           <button class="ghost-btn" id="btnIndexPc"><span data-icon="drive"></span>Index this PC</button>
@@ -413,7 +422,7 @@
 
       <section class="set-group" id="updateGroup">
         <h3>Updates</h3>
-        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.0</span></b><small id="updateStatus">Check GitHub for a newer release. Nova never installs anything by itself.</small></div>
+        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.1</span></b><small id="updateStatus">Check GitHub for a newer release. Nova never installs anything by itself.</small></div>
           <button class="ghost-btn" id="btnCheckUpdate"><span data-icon="refresh"></span>Check for updates</button>
         </div>
       </section>
@@ -425,7 +434,7 @@
       </section>
     </div>
     <footer class="sheet-foot">
-      <span>Nova Search <b id="versionTag">2.0.0</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
+      <span>Nova Search <b id="versionTag">2.0.1</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
       <button class="ghost-btn small" id="btnAbout">About &amp; credits</button>
     </footer>
   </div>
@@ -443,7 +452,7 @@
     </header>
     <div class="about-body">
       <div class="about-mark" id="aboutMark"></div>
-      <p>Version <b id="aboutVersion">2.0.0</b> · a local-first universal search for Windows and macOS.</p>
+      <p>Version <b id="aboutVersion">2.0.1</b> · a local-first universal search for Windows and macOS.</p>
       <ul>
         <li><b>Search</b> — instant matching with operators: ext: size: dm: path: file: folder: regex:, wildcards, NOT and OR.</li>
         <li><b>Preview</b> — images, video, audio, PDF, text, code, spreadsheets, fonts, archives and design files.</li>
