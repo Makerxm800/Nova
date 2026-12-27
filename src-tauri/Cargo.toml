@@ -1,6 +1,6 @@
 [package]
 name = "nova-search"
-version = "2.0.0"
+version = "2.0.1"
 description = "Nova Search — fast, private, on-device file search"
 authors = ["Makerxm800"]
 license = "MIT"
@@ -37,6 +37,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Foundation",
   "Win32_Storage_FileSystem",
   "Win32_UI_Shell",
+  "Win32_System_Threading",
 ] }
 
 [features]
