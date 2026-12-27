@@ -86,16 +86,26 @@
     return {
       schema: SCHEMA,
       settings: {
-        theme: 'dark',
+        theme: 'system',          // Light / Dark / Device — fresh installs follow the device
         accent: 'violet',
         density: 'cozy',
-        showHidden: false,
+        textSize: 'normal',
+        showHidden: false,        // consequential toggles start OFF
+        includeSystem: false,
         layout: 'list',
-        peek: true,
         reducedMotion: false,
         rememberHistory: true,
-        sound: false,
+        searchToggles: { regex: false, caseSensitive: false, wholeWord: false, matchPath: true },
       },
+      indexOptions: {
+        excludedFolders: [],
+        excludedExtensions: [],
+        includeHidden: false,
+        includeSystem: false,
+        paused: false,
+      },
+      runCounts: {},              // path -> {count, last}  (Everything-style run count)
+      lastScan: 0,
       pins: [],
       saved: [],
       history: [],
@@ -127,6 +137,10 @@
       parsed.history = Array.isArray(parsed.history) ? parsed.history : [];
       parsed.recentViews = Array.isArray(parsed.recentViews) ? parsed.recentViews : [];
       parsed.pins = Array.isArray(parsed.pins) ? parsed.pins : [];
+      parsed.runCounts = parsed.runCounts && typeof parsed.runCounts === 'object' ? parsed.runCounts : {};
+      parsed.indexOptions = { ...fresh.indexOptions, ...(parsed.indexOptions || {}) };
+      parsed.lastScan = parsed.lastScan || 0;
+      parsed.settings.searchToggles = { ...fresh.settings.searchToggles, ...(parsed.settings.searchToggles || {}) };
       return parsed;
     } catch {
       return defaults();
@@ -143,67 +157,57 @@
     state.recentViews = [];
     state.saved = [];
     state.history = [];
+    state.runCounts = {};
+    state.lastScan = 0;
+    idbClear('files');
     persist(true);
   }
 
   let saveTimer = null;
-  // localStorage is ~5 MB. A whole-PC scan can hold hundreds of thousands of
-  // entries, so we persist what fits (newest first) and leave the rest in memory;
-  // the boot rescan fills the gap. Never mutate live state to make room.
-  const PERSIST_BUDGET = 3.6 * 1024 * 1024;
-
-  function payloadFor(entries) {
-    return JSON.stringify({ ...state, entries });
+  let idbTimer = null;
+  /* Persistence with NO index cap: preferences/bookmarks/history/run-counts
+     go to localStorage; the entry index itself (however large — a whole PC)
+     goes to IndexedDB, whole. On desktop the Rust side owns the persistent
+     index (load_index) and this is just the browser/standalone mirror.
+     Blob: URLs and extracted text are session-only and stripped on save. */
+  function persistableEntries() {
+    return state.entries.map((e) => {
+      if (!e.url && e.content == null) return e;
+      const copy = { ...e };
+      if (copy.url && String(copy.url).startsWith('blob:')) delete copy.url;
+      if (copy.content != null && String(copy.content).length > 65536) delete copy.content;
+      return copy;
+    });
   }
-
-  function fitsInBudget() {
-    let json = payloadFor(state.entries);
-    if (json.length <= PERSIST_BUDGET) return json;
-    // Keep every pinned/starred entry, then the newest of the rest.
-    const keep = [];
-    const rest = [];
-    const guard = new Set(state.pins || []);
-    for (const e of state.entries) (guard.has(e.id) || e.pinned || e.starred ? keep : rest).push(e);
-    rest.sort((a, b) => (b.modified || 0) - (a.modified || 0));
-    // Binary-search the largest prefix that fits.
-    let lo = 0, hi = rest.length, best = null;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      const cand = JSON.stringify({ ...state, entries: keep.concat(rest.slice(0, mid)) });
-      if (cand.length <= PERSIST_BUDGET) { best = cand; lo = mid + 1; } else { hi = mid - 1; }
+  function saveEntriesIDB() {
+    clearTimeout(idbTimer);
+    idbTimer = setTimeout(() => { idbPut('files', 'index', persistableEntries()); }, 600);
+  }
+  async function loadEntriesIDB() {
+    const saved = await idbGet('files', 'index');
+    if (Array.isArray(saved) && saved.length && !state.entries.length) {
+      state.entries = saved.filter((e) => e && e.path && !e.demo);
+      return state.entries.length;
     }
-    return best || JSON.stringify({ ...state, entries: keep, partialIndex: true });
+    return 0;
   }
-
+  function notifySaved() {
+    try { window.dispatchEvent(new CustomEvent('nova:saved')); } catch {}
+  }
   function persist(immediate = false) {
     const write = () => {
-      try {
-        localStorage.setItem(KEY, fitsInBudget());
-        saveTimer = null;
-      } catch (err) {
-        // Quota can still bite if other origins' data grew. Drop cached
-        // thumbnails, then fall back to metadata-only.
-        console.warn('Nova: storage quota reached, trimming thumbnails', err);
-        let trimmed = 0;
-        for (const entry of state.entries) {
-          if (entry.thumb && String(entry.thumb).startsWith('data:')) { delete entry.thumb; trimmed++; }
-        }
-        try {
-          localStorage.setItem(KEY, fitsInBudget());
-          if (trimmed) NS.toast?.(`Storage nearly full — removed ${trimmed} cached thumbnails`, 'warn', 'info');
-        } catch (err2) {
-          console.warn('Nova: could not persist library', err2);
-        }
-        saveTimer = null;
-      }
-    };
-    if (immediate) {
-      clearTimeout(saveTimer);
       saveTimer = null;
-      write();
-    } else if (!saveTimer) {
-      saveTimer = setTimeout(write, 400);
-    }
+      try {
+        const { entries, ...rest } = state;
+        localStorage.setItem(KEY, JSON.stringify({ ...rest, entries: [] }));
+        notifySaved();
+      } catch (err) {
+        console.warn('Nova: could not persist preferences', err);
+      }
+      saveEntriesIDB();
+    };
+    if (immediate) { clearTimeout(saveTimer); write(); }
+    else if (!saveTimer) saveTimer = setTimeout(write, 350);
   }
 
   function snapshotId(pathstr) {
@@ -258,15 +262,16 @@
   }
 
   function upsertEntries(entries) {
+    if (NS.search && NS.search.mergeEntries) {
+      return NS.search.mergeEntries(state.entries, entries, (name) => NS.describe(name).kind);
+    }
     const byPath = new Map(state.entries.map((e) => [e.path, e]));
     for (const e of entries) {
-      const existing = byPath.get(e.path) || state.entries.find((x) => x.path === e.path);
-      if (existing) {
-        Object.assign(existing, e, { id: existing.id });
-      } else {
-        state.entries.push(e);
-      }
+      const existing = byPath.get(e.path);
+      if (existing) Object.assign(existing, e, { id: existing.id });
+      else { state.entries.push(e); byPath.set(e.path, e); }
     }
+    return { added: 0, updated: 0, total: state.entries.length };
   }
 
   /* ---------------------------- manual entries ---------------------------- */
@@ -310,7 +315,19 @@
 
   function logSearch(record) {
     if (!record.query || !record.query.trim()) return;
-    state.history = [{ ...record, id: NS.util.uid(), ts: Date.now() }, ...state.history].slice(0, 60);
+    state.history = NS.search
+      ? NS.search.addHistory(state.history, record)
+      : [{ ...record, id: NS.util.uid(), ts: Date.now() }, ...state.history].slice(0, 60);
+    persist();
+  }
+
+  function recordRun(entry) {
+    if (!entry || !entry.path) return;
+    if (NS.search) NS.search.recordRun(state.runCounts, entry.path);
+    else state.runCounts[entry.path] = { count: ((state.runCounts[entry.path] || {}).count || 0) + 1, last: Date.now() };
+    entry.runCount = state.runCounts[entry.path].count;
+    entry.lastOpened = state.runCounts[entry.path].last;
+    touchRecent(entry.id);
     persist();
   }
 
@@ -326,10 +343,9 @@
   }
 
   function addSaved(entry) {
-    const saved = { id: NS.util.uid(), created: Date.now(), ...entry };
-    state.saved = [saved, ...state.saved];
+    state.saved = NS.search ? NS.search.addBookmark(state.saved, entry) : [{ id: NS.util.uid(), created: Date.now(), ...entry }, ...state.saved];
     persist();
-    return saved;
+    return state.saved[0];
   }
 
   function removeSaved(id) {
@@ -361,7 +377,7 @@
   NS.store = {
     state, persist, load, clearAll, seedEntries,
     snapshotId, getRoot, addRoot, removeRoot, nativeEntries, removeEntries, upsertEntries,
-    toggleStar, addTag, removeTag, togglePin, touchRecent,
+    toggleStar, addTag, removeTag, togglePin, touchRecent, recordRun, loadEntriesIDB,
     logSearch, clearHistory, deleteHistory, addSaved, removeSaved, setSettings,
     folderSummary,
     idb: { put: idbPut, get: idbGet, del: idbDel, clear: idbClear },

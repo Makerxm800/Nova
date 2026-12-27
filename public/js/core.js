@@ -337,6 +337,13 @@
     wand: '<path d="m14 5 5 5"/><path d="M5 19 16.5 7.5"/><path d="M18.5 2.5v3M20 4h-3M7.5 3.5v2M8.5 4.5h-2M20 17.5v2M21 18.5h-2"/>',
     link: '<path d="M10 13.5a4 4 0 0 0 5.7 0l2.8-2.8a4 4 0 0 0-5.7-5.7L11.5 6.3"/><path d="M14 10.5a4 4 0 0 0-5.7 0l-2.8 2.8a4 4 0 0 0 5.7 5.7l1.3-1.3"/>',
     globe: '<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.4 2.3 3.6 5.3 3.6 8.5s-1.2 6.2-3.6 8.5c-2.4-2.3-3.6-5.3-3.6-8.5s1.2-6.2 3.6-8.5Z"/>',
+    bookmark: '<path d="M6.5 3.5h11V21L12 16.5 6.5 21z"/>',
+    shuffle: '<path d="M4 6h4l8 12h4"/><path d="m17 15 3 3-3 3"/><path d="M4 18h4l2.5-3.8M13.5 9.8 16 6h4"/><path d="m17 3 3 3-3 3"/>',
+    pencil: '<path d="m14.5 4.5 5 5L8 21H3v-5z"/><path d="m12.5 6.5 5 5"/>',
+    pause: '<rect x="6.5" y="5" width="3.8" height="14" rx="1.2" fill="currentColor" stroke="none"/><rect x="13.7" y="5" width="3.8" height="14" rx="1.2" fill="currentColor" stroke="none"/>',
+    syntax: '<path d="m8 4-4 8 4 8M16 4l4 8-4 8"/>',
+    back10: '<path d="M4.5 9.5A8 8 0 1 1 4 14"/><path d="M4 4.5v5h5"/><path d="M10 9.5v5M14.5 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/>',
+    fwd10: '<path d="M19.5 9.5A8 8 0 1 0 20 14"/><path d="M20 4.5v5h-5"/><path d="M9.5 9.5v5M14 9.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5Z"/>',
     flame: '<path d="M12 21.5c3.9 0 6.5-2.4 6.5-6 0-4.6-4.4-6.5-4.4-11.5-2.5 1-4.3 3.4-4.3 6.1 0 1.2.4 2.2.9 3.2-.9-.3-1.6-1-2.1-1.8a8 8 0 0 0-.6 3c0 4.6 2.6 7 4 7Z"/>',
   };
 
@@ -370,7 +377,8 @@
     archive: { label: 'Archive',  plural: 'Archives',  icon: 'archive', color: '#fbbf24', grad: ['#d97706', '#fbbf24'] },
     font:    { label: 'Font',     plural: 'Fonts',     icon: 'font',    color: '#f0abfc', grad: ['#d946ef', '#a855f7'] },
     design:  { label: 'Design',   plural: 'Design',    icon: 'design',  color: '#f9a8d4', grad: ['#db2777', '#8b5cf6'] },
-    exec:    { label: 'App',      plural: 'Apps',      icon: 'bolt',    color: '#fb923c', grad: ['#ea580c', '#fbbf24'] },
+    exec:    { label: 'Executable', plural: 'Executables',      icon: 'bolt',    color: '#fb923c', grad: ['#ea580c', '#fbbf24'] },
+    folder:  { label: 'Folder',   plural: 'Folders',   icon: 'folder',  color: '#fbbf24', grad: ['#f59e0b', '#fbbf24'] },
     other:   { label: 'File',     plural: 'Files',     icon: 'file',    color: '#94a3b8', grad: ['#475569', '#94a3b8'] },
   };
 
@@ -463,5 +471,5 @@
   NS.kinds = KIND_DEFS;
   NS.format = { describe, mimeFor, TEXT_EXT, EXT_KIND };
   NS.describe = describe;
-  NS.kindOf = (entry) => KIND_DEFS[entry && entry.kind] || KIND_DEFS.other;
+  NS.kindOf = (entry) => KIND_DEFS[entry && entry.kind] || (entry && entry.isDir ? KIND_DEFS.folder : KIND_DEFS.other);
 })();

@@ -33,24 +33,33 @@
       el('span', { html: icon(ic, { size: 15 }) }),
       el('span', { html: message }),
     );
+    // One toast at a time: a new message replaces the old, never stacks.
+    while (wrap.firstElementChild) wrap.firstElementChild.remove();
     wrap.append(node);
+    requestAnimationFrame(() => node.classList.add('in'));
+    let gone = false;
     const remove = () => {
+      if (gone) return; gone = true;
+      node.classList.remove('in');
       node.classList.add('out');
-      setTimeout(() => node.remove(), 260);
+      setTimeout(() => node.remove(), 240);
     };
     setTimeout(remove, ms);
     node.addEventListener('click', remove);
-    while (wrap.children.length > 4) wrap.firstElementChild.remove();
     return remove;
   }
 
   /* ---------------------------- overlays --------------------------------- */
   const overlayStack = [];
 
+  const reducedMotion = () => document.documentElement.dataset.motion === 'reduced'
+    || window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
   function openOverlay(id) {
     const overlay = document.getElementById(id);
     if (!overlay) return;
     hidePopovers();
+    overlay.classList.remove('closing');
     overlay.hidden = false;
     document.body.classList.add('overlay-open');
     if (!overlayStack.includes(id)) overlayStack.push(id);
@@ -59,11 +68,15 @@
 
   function closeOverlay(id) {
     const overlay = document.getElementById(id);
-    if (!overlay) return;
-    overlay.hidden = true;
+    if (!overlay || overlay.hidden) return;
     const i = overlayStack.indexOf(id);
     if (i >= 0) overlayStack.splice(i, 1);
     if (!overlayStack.length) document.body.classList.remove('overlay-open');
+    if (reducedMotion()) { overlay.hidden = true; return; }
+    // Close animation mirrors the open one, then the node hides. The page
+    // behind is never blanked: the overlay only fades itself out.
+    overlay.classList.add('closing');
+    setTimeout(() => { overlay.hidden = true; overlay.classList.remove('closing'); }, 190);
   }
 
   function closeTopOverlay() {
@@ -132,13 +145,21 @@
 
   function hidePopovers(exceptId = null) {
     popovers.forEach((node, id) => {
-      if (id !== exceptId) node.hidden = true;
+      if (id !== exceptId && !node.hidden) {
+        node.classList.add('closing');
+        const n = node;
+        setTimeout(() => { n.hidden = true; n.classList.remove('closing'); }, reducedMotion() ? 0 : 130);
+      }
     });
     const ctx = $('#ctxMenu');
-    if (ctx && exceptId !== 'ctxMenu') ctx.hidden = true;
+    if (ctx && exceptId !== 'ctxMenu' && !ctx.hidden) {
+      ctx.classList.add('closing');
+      setTimeout(() => { ctx.hidden = true; ctx.classList.remove('closing'); }, reducedMotion() ? 0 : 110);
+    }
   }
 
   function placePopover(node, anchor, align = 'end') {
+    node.classList.remove('closing');
     node.hidden = false;
     const rect = anchor.getBoundingClientRect();
     const pop = node.getBoundingClientRect();
@@ -153,7 +174,7 @@
   function togglePopover(id, anchor) {
     const node = popovers.get(id) || registerPopover(id);
     if (!node) return;
-    if (!node.hidden) { node.hidden = true; return; }
+    if (!node.hidden && !node.classList.contains('closing')) { hidePopovers(); return; }
     hidePopovers(id);
     placePopover(node, anchor);
   }
@@ -164,13 +185,14 @@
     if (!menu) return;
     menu.innerHTML = items.map((item) => {
       if (item.sep) return '<div class="ctx-sep"></div>';
-      return `<button class="ctx-item ${item.danger ? 'danger' : ''}" data-ctx="${item.id}">
+      return `<button class="ctx-item ${item.danger ? 'danger' : ''} ${item.disabled ? 'disabled' : ''}" data-ctx="${item.id}" ${item.disabled ? 'disabled title="' + esc(item.disabledReason || 'Not available here') + '"' : ''}>
         <span data-icon="${item.icon || 'file'}"></span>
         <span>${esc(item.label)}</span>
         ${item.key ? `<span class="ctx-key">${esc(item.key)}</span>` : ''}
       </button>`;
     }).join('');
     paintIcons(menu);
+    menu.classList.remove('closing');
     menu.hidden = false;
     const rect = menu.getBoundingClientRect();
     menu.style.left = `${Math.min(x, window.innerWidth - rect.width - 10)}px`;
@@ -178,7 +200,7 @@
     menu.querySelectorAll('[data-ctx]').forEach((button) => {
       button.addEventListener('click', () => {
         const item = items.find((i) => i.id === button.dataset.ctx);
-        menu.hidden = true;
+        hidePopovers();
         if (item && item.run) item.run();
       });
     });
@@ -195,6 +217,7 @@
   /* ---------------------------- window chrome ----------------------------- */
   function initChrome() {
     const desktop = !!window.nova?.isDesktop;
+    document.body.classList.toggle('is-desktop', desktop);
     const ctrls = $$('.win-ctrls .win-btn');
     ctrls.forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -209,12 +232,12 @@
         document.documentElement.dataset.platform = info.platform;
         NS.platform = info;
       });
-      window.nova.onMenu((action) => {
+      window.nova.onMenu?.((action) => {
         if (action === 'index-folder') NS.app?.indexFolders?.();
         if (action === 'focus-search') NS.app?.focusSearch?.();
         if (action === 'palette') NS.app?.openPalette?.();
       });
-      window.nova.onWindowState(({ maximized }) => {
+      window.nova.onWindowState?.(({ maximized }) => {
         document.body.classList.toggle('maximized', maximized);
       });
     }
@@ -231,16 +254,16 @@
     { group: 'Search', items: [
       ['Focus search', ['/']],
       ['Command palette', ['⌘', 'K']],
-      ['Clear search', ['esc']],
+      ['Syntax help', ['⌘', '/']],
+      ['Close topmost / clear', ['esc']],
     ] },
     { group: 'Results', items: [
       ['Move selection', ['↑', '↓']],
-      ['Open preview', ['↵']],
-      ['Peek / lightbox', ['space']],
+      ['Open file', ['↵']],
+      ['Preview', ['space']],
       ['Star file', ['S']],
       ['Copy path', ['⌘', 'C']],
-      ['Reveal in folder', ['⌘', '↵']],
-      ['Delete file', ['del']],
+      ['Delete to trash', ['del']],
     ] },
     { group: 'Views', items: [
       ['List / grid', ['⌘', '1']],
@@ -314,6 +337,28 @@
     bindSwitch('#setMotion', 'reducedMotion');
     bindSwitch('#setHidden', 'showHidden');
     bindSwitch('#setHistory', 'rememberHistory');
+    bindSwitch('#setIncludeHidden', 'showHidden');
+    bindSwitch('#setIncludeSystem', 'includeSystem');
+
+    $$('#setTextSize .seg-btn').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.textsizeVal === (s.textSize || 'normal'));
+      btn.addEventListener('click', () => {
+        store.setSettings({ textSize: btn.dataset.textsizeVal });
+        $$('#setTextSize .seg-btn').forEach((b) => b.classList.toggle('active', b === btn));
+        handlers.applyDensity?.();
+      });
+    });
+
+    // "Saved" indicator: every persisted change flashes it briefly.
+    let savedTimer = null;
+    window.addEventListener('nova:saved', () => {
+      const ind = $('#savedInd');
+      if (!ind) return;
+      ind.hidden = false;
+      ind.classList.add('show');
+      clearTimeout(savedTimer);
+      savedTimer = setTimeout(() => { ind.classList.remove('show'); setTimeout(() => { ind.hidden = true; }, 250); }, 1400);
+    });
 
     $('#btnClearHistory')?.addEventListener('click', () => {
       store.clearHistory();
@@ -366,7 +411,8 @@
     $$('#setTheme .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === s.theme));
     $$('#setAccent button').forEach((b) => b.classList.toggle('active', b.dataset.accent === s.accent));
     $$('#setDensity .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.densityVal === s.density));
-    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory' };
+    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory', '#setIncludeHidden': 'showHidden', '#setIncludeSystem': 'includeSystem' };
+    $$('#setTextSize .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.textsizeVal === (s.textSize || 'normal')));
     for (const [sel, key] of Object.entries(map)) {
       const input = $(sel);
       if (input) input.checked = !!s[key];
@@ -422,7 +468,7 @@
     paintIcons, svg, toast, openOverlay, closeOverlay, closeTopOverlay, anyOverlayOpen, overlayStack,
     registerPopover, togglePopover, hidePopovers, placePopover,
     showContextMenu, renderShortcuts, renderRoots, initSettings, resetSettingsForm,
-    emptyArt, init, SHORTCUTS,
+    emptyArt, init, SHORTCUTS, reducedMotion,
   };
   NS.toast = toast;
   NS.ui.bindSheetTabs = bindSheetTabs;

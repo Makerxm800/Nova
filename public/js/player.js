@@ -149,16 +149,21 @@
             ${badge ? `<span class="np-badge">${esc(badge)}</span>` : ''}
           </div>
           ${src ? '<button class="np-bigplay" data-act="toggle" aria-label="Play or pause">' + icon('play', { size: 30 }) + '</button>' : ''}
+          <div class="np-loading" data-loading hidden><i></i></div>
+          <div class="np-flash" data-flash></div>
           <div class="np-scrim"></div>
           <div class="np-transport">
             <div class="np-track" data-act="seek" role="slider" aria-label="Seek" tabindex="0">
               <div class="np-buffer" data-buffer></div>
               <div class="np-fill" data-fill></div>
               <div class="np-knob" data-knob></div>
+              <div class="np-scrub-tip" data-scrub-tip hidden>0:00</div>
             </div>
             <div class="np-controls">
               <button class="np-btn np-play" data-act="toggle" title="Play / pause (Space)" aria-label="Play or pause">${icon('play', { size: 18 })}</button>
-              <span class="np-time"><b data-cur>0:00</b><i>/</i><span data-dur>${fmt(m.duration || 0)}</span></span>
+              <button class="np-btn" data-act="back10" title="Back 10 seconds (J)" aria-label="Back 10 seconds">${icon('back10', { size: 17 })}</button>
+              <button class="np-btn" data-act="fwd10" title="Forward 10 seconds (L)" aria-label="Forward 10 seconds">${icon('fwd10', { size: 17 })}</button>
+              <span class="np-time"><b data-cur>0:00</b><i>/</i><span data-dur>${fmt(m.duration || 0)}</span><button class="np-remain" data-act="remain" title="Toggle remaining time" data-remain></button></span>
               <span class="np-spacer"></span>
               <div class="np-volgroup">
                 <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute">${icon('volume', { size: 17 })}</button>
@@ -182,7 +187,7 @@
     const m = entry.meta || {};
     const src = entry.url || '';
     const art = entry.thumb ? `<img src="${esc(entry.thumb)}" alt="">`
-      : `<span class="np-glyph">${esc(NS.util.initials(m.artist || entry.name))}</span>`;
+      : `<span class="np-glyph">${icon('music', { size: 34 })}</span>`;
     const seed = NS.util.hashString(entry.name);
 
     const qList = Array.isArray(opts.queueList) ? opts.queueList : [];
@@ -219,6 +224,7 @@
             <div class="np-buffer" data-buffer></div>
             <div class="np-fill" data-fill></div>
             <div class="np-knob" data-knob></div>
+            <div class="np-scrub-tip" data-scrub-tip hidden>0:00</div>
           </div>
           <div class="np-times"><b data-cur>0:00</b><span data-dur>${fmt(m.duration || 0)}</span></div>
           <div class="np-bar np-transport">
@@ -227,7 +233,8 @@
             <button class="np-btn" data-act="next" title="Next track">${icon('skipFwd', { size: 15 })}</button>
             <span class="np-spacer"></span>
             <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
-            <button class="np-btn" data-act="loop" title="Repeat">${icon('repeat', { size: 15 })}</button>
+            <button class="np-btn" data-act="shuffle" title="Shuffle queue">${icon('shuffle', { size: 15 })}</button>
+            <button class="np-btn" data-act="loop" title="Repeat: off → all → one">${icon('repeat', { size: 15 })}<i class="np-loop-one" hidden>1</i></button>
             <button class="np-btn" data-act="mute" title="Mute">${icon('volume', { size: 15 })}</button>
             <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
           </div>
@@ -236,7 +243,7 @@
       ${queueHTML}
       ${m.sampleRate ? `<div class="np-foot"><span class="np-rate">${esc(m.sampleRate)}</span><span class="np-format">${esc((entry.ext || '').toUpperCase())} · ${esc(fmtBytesShort(entry.size))}</span></div>` : ''}
       ${src ? `<audio data-media src="${esc(src)}" preload="metadata"></audio>`
-        : `<audio data-media preload="none"></audio><div class="np-hint">${icon('info', { size: 12 })} No stored audio for this sample — index a real folder to play it.</div>`}
+        : `<audio data-media preload="none"></audio><div class="np-hint">${icon('info', { size: 12 })} Audio bytes are not loaded yet — open the preview again or index the folder to play it here.</div>`}
     </div>`;
   }
 
@@ -335,6 +342,26 @@
     const track = root.querySelector('.np-track');
     const playBtns = root.querySelectorAll('[data-act="toggle"]');
 
+    // Restore the listener's volume across previews and sessions.
+    try {
+      const savedVol = parseFloat(localStorage.getItem('nova-volume'));
+      if (media && Number.isFinite(savedVol)) {
+        media.volume = Math.min(1, Math.max(0, savedVol));
+        root.querySelectorAll('[data-act="vol"]').forEach((v) => { v.value = media.volume; });
+      }
+    } catch {}
+    const loadingEl = root.querySelector('[data-loading]');
+    const setLoading = (on) => { if (loadingEl) loadingEl.hidden = !on; };
+    const flash = (name) => {
+      const el = root.querySelector('[data-flash]');
+      if (!el) return;
+      el.innerHTML = icon(name, { size: 34 });
+      el.classList.remove('go');
+      void el.offsetWidth;
+      el.classList.add('go');
+    };
+    s._flash = flash;
+
     const paintProgress = () => {
       if (!media) return;
       const d = (Number.isFinite(media.duration) && media.duration > 0) ? media.duration
@@ -343,6 +370,8 @@
       if (fill) fill.style.width = `${p * 100}%`;
       if (knob) knob.style.left = `${p * 100}%`;
       if (curEl) curEl.textContent = fmt(media.currentTime);
+      const remainEl = root.querySelector('[data-remain]');
+      if (remainEl && d) remainEl.textContent = s._showRemain ? `-${fmt(Math.max(0, d - media.currentTime))}` : '';
       if (durEl && Number.isFinite(media.duration)) durEl.textContent = fmt(media.duration);
       try {
         if (buffer && media.buffered.length) {
@@ -358,6 +387,7 @@
       const big = root.querySelector('.np-bigplay');
       if (big) big.classList.toggle('gone', !!playing);
       if (playing && kind === 'audio') startSpectrum();
+      if (!playing && stopSpectrum) { stopSpectrum(); stopSpectrum = null; }
     };
 
     let stopSpectrum = null;
@@ -392,11 +422,17 @@
         }
         if (durEl && Number.isFinite(media.duration)) durEl.textContent = fmt(media.duration);
       });
-      media.addEventListener('play', () => { pauseOthers(s); syncPlay(); });
+      media.addEventListener('waiting', () => setLoading(true));
+      media.addEventListener('playing', () => setLoading(false));
+      media.addEventListener('canplay', () => setLoading(false));
+      media.addEventListener('play', () => { pauseOthers(s); syncPlay(); setLoading(false); });
       media.addEventListener('pause', syncPlay);
       media.addEventListener('ended', () => {
         syncPlay();
-        if (s.opts && s.opts.onEnded) s.opts.onEnded(s);
+        if (s._repeat === 'one') { media.currentTime = 0; media.play().catch(() => {}); return; }
+        if (s.opts && s.opts.onEnded) { s.opts.onEnded(s); return; }
+        if (kind === 'audio' && s._repeat === 'all' && s.opts && s.opts.onNext) s.opts.onNext();
+        else if (kind === 'audio' && s.opts && s.opts.onNext && s._autoNext !== false) s.opts.onNext();
       });
       // Distinguish a real decode failure from the transient error every
       // <video> fires while its src is being swapped (including on unmount).
@@ -450,9 +486,20 @@
     };
 
     let scrubbing = false;
-    track?.addEventListener('pointerdown', (ev) => { scrubbing = true; track.setPointerCapture?.(ev.pointerId); seekTo(ev.clientX); });
-    track?.addEventListener('pointermove', (ev) => { if (scrubbing) seekTo(ev.clientX); });
-    track?.addEventListener('pointerup', () => { scrubbing = false; });
+    const scrubTip = root.querySelector('[data-scrub-tip]');
+    const paintTip = (clientX) => {
+      if (!scrubTip || !track || !media) return;
+      const r = track.getBoundingClientRect();
+      const p = Math.min(1, Math.max(0, (clientX - r.left) / r.width));
+      const d = (Number.isFinite(media.duration) && media.duration > 0) ? media.duration : 0;
+      scrubTip.hidden = false;
+      scrubTip.style.left = `${p * 100}%`;
+      scrubTip.textContent = fmt(p * d);
+    };
+    track?.addEventListener('pointerdown', (ev) => { scrubbing = true; track.setPointerCapture?.(ev.pointerId); seekTo(ev.clientX); paintTip(ev.clientX); });
+    track?.addEventListener('pointermove', (ev) => { paintTip(ev.clientX); if (scrubbing) seekTo(ev.clientX); });
+    track?.addEventListener('pointerup', () => { scrubbing = false; if (scrubTip) scrubTip.hidden = true; });
+    track?.addEventListener('pointerleave', () => { if (!scrubbing && scrubTip) scrubTip.hidden = true; });
     track?.addEventListener('keydown', (ev) => {
       if (!media) return;
       if (ev.key === 'ArrowRight') { ev.preventDefault(); media.currentTime = Math.min(media.duration || 0, media.currentTime + 5); }
@@ -462,7 +509,7 @@
 
     function toggle() {
       if (!media || !media.src) {
-        NS.ui.toast('No playable bytes stored for this sample — index a real folder', 'warn', 'info');
+        NS.ui.toast('No playable bytes loaded — index the real folder to play it', 'warn', 'info');
         return;
       }
       if (media.paused) {
@@ -491,11 +538,26 @@
         media.playbackRate = next;
         root.querySelectorAll('[data-act="speed"]').forEach((b) => { b.textContent = `${next}×`; b.classList.toggle('on', next !== 1); });
         NS.ui.toast(`Playback speed ${next}×`, 'info', 'bolt');
+      } else if (name === 'back10' || name === 'fwd10') {
+        if (!media) return;
+        media.currentTime = Math.max(0, Math.min(media.duration || Infinity, media.currentTime + (name === 'back10' ? -10 : 10)));
+        flash(name === 'back10' ? 'back10' : 'fwd10');
+      } else if (name === 'remain') {
+        s._showRemain = !s._showRemain;
+        paintProgress();
+      } else if (name === 'shuffle') {
+        s._shuffle = !s._shuffle;
+        act.classList.toggle('on', s._shuffle);
+        if (s.opts && s.opts.onShuffle) s.opts.onShuffle(s._shuffle);
+        NS.ui.toast(s._shuffle ? 'Shuffle on' : 'Shuffle off', 'info', 'shuffle');
       } else if (name === 'loop') {
         if (!media) return;
-        media.loop = !media.loop;
-        act.classList.toggle('on', media.loop);
-        NS.ui.toast(media.loop ? 'Repeating this track' : 'Repeat off', 'info', 'repeat');
+        s._repeat = s._repeat === 'all' ? 'one' : s._repeat === 'one' ? 'off' : 'all';
+        media.loop = false; // ended-handler owns repeat so queue logic stays honest
+        act.classList.toggle('on', s._repeat !== 'off');
+        const one = act.querySelector('.np-loop-one');
+        if (one) one.hidden = s._repeat !== 'one';
+        NS.ui.toast(s._repeat === 'all' ? 'Repeating the queue' : s._repeat === 'one' ? 'Repeating this track' : 'Repeat off', 'info', 'repeat');
       } else if (name === 'pip') {
         if (media && document.pictureInPictureEnabled) {
           media.requestPictureInPicture?.().catch(() => NS.ui.toast('Picture-in-picture unavailable here', 'warn', 'info'));
@@ -518,20 +580,42 @@
     // fullscreen — but never when the pointer is on a control.
     const picture = root.querySelector('.np-video');
     if (picture) {
+      let clickTimer = null;
       picture.addEventListener('click', (ev) => {
         if (ev.target.closest('[data-act], .np-track, button, a')) return;
-        toggle();
+        clearTimeout(clickTimer);
+        clickTimer = setTimeout(() => {
+          toggle();
+          flash(media && !media.paused ? 'play' : 'pause');
+        }, 230);
       });
       picture.addEventListener('dblclick', (ev) => {
         if (ev.target.closest('[data-act], .np-track, button, a')) return;
+        clearTimeout(clickTimer);
         if (kind === 'video') toggleFullscreen(root);
       });
+      // Transport auto-hides while playing; any pointer move brings it back.
+      let hideTimer = null;
+      const wake = () => {
+        root.classList.remove('controls-hidden');
+        clearTimeout(hideTimer);
+        hideTimer = setTimeout(() => {
+          if (media && !media.paused) root.classList.add('controls-hidden');
+        }, 2600);
+      };
+      picture.addEventListener('pointermove', wake);
+      picture.addEventListener('pointerleave', () => {
+        if (media && !media.paused) root.classList.add('controls-hidden');
+      });
+      wake();
     }
 
     root.addEventListener('input', (ev) => {
       if (ev.target.dataset.act === 'vol' && media) {
         media.volume = Number(ev.target.value);
         media.muted = media.volume === 0;
+        try { localStorage.setItem('nova-volume', String(media.volume)); } catch {}
+        root.querySelectorAll('[data-act="vol"]').forEach((v) => { if (v !== ev.target) v.value = media.volume; });
       }
     });
 
@@ -539,7 +623,13 @@
     // global "peek" shortcut does not fight the player.
     root.addEventListener('keydown', (ev) => {
       if (ev.target.closest('input, textarea')) return;
-      if (ev.key === ' ') { ev.preventDefault(); toggle(); }
+      if (ev.key === ' ' || ev.key === 'k' || ev.key === 'K') { ev.preventDefault(); toggle(); flash(media && !media.paused ? 'play' : 'pause'); }
+      else if (ev.key === 'j' || ev.key === 'J') { if (media) { media.currentTime = Math.max(0, media.currentTime - 10); flash('back10'); } }
+      else if (ev.key === 'l' || ev.key === 'L') { if (media) { media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 10); flash('fwd10'); } }
+      else if (ev.key === 'ArrowRight') { if (media) media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 5); }
+      else if (ev.key === 'ArrowLeft') { if (media) media.currentTime = Math.max(0, media.currentTime - 5); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (media) { media.volume = Math.min(1, media.volume + 0.1); media.muted = false; } }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); if (media) media.volume = Math.max(0, media.volume - 0.1); }
       else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); if (kind === 'video') toggleFullscreen(root); }
       else if (ev.key === 'm' || ev.key === 'M') {
         if (!media) return;
