@@ -217,15 +217,31 @@
   /* ---------------------------- window chrome ----------------------------- */
   function initChrome() {
     const desktop = !!window.nova?.isDesktop;
+    // Custom caption buttons exist ONLY in the frameless desktop shell;
+    // CSS hides .win-ctrls unless body.is-desktop (browser keeps its own).
     document.body.classList.toggle('is-desktop', desktop);
     const ctrls = $$('.win-ctrls .win-btn');
     ctrls.forEach((btn) => {
-      btn.addEventListener('click', () => {
+      // Instant: fire on pointerdown, no debounce/transition in the way.
+      btn.addEventListener('pointerdown', (ev) => {
+        if (ev.button !== 0) return;
         const action = btn.dataset.win;
-        if (desktop) window.nova.window(action);
-        else if (action === 'close') toast('Closing is handled by the host window', 'info');
+        if (desktop) {
+          if (action === 'max') document.body.classList.toggle('maximized');
+          window.nova.window(action);
+        } else if (action === 'close') toast('Closing is handled by the host window', 'info');
       });
     });
+    // Double-click the titlebar toggles maximize (frameless shell: the
+    // drag region alone does not guarantee this on every platform).
+    const titlebar = document.getElementById('titlebar');
+    if (titlebar && desktop) {
+      titlebar.addEventListener('dblclick', (ev) => {
+        if (ev.target.closest('button')) return;
+        document.body.classList.toggle('maximized');
+        window.nova.window('max');
+      });
+    }
     document.title = 'Nova Search';
     if (desktop) {
       window.nova.platform().then((info) => {
@@ -417,6 +433,7 @@
       const input = $(sel);
       if (input) input.checked = !!s[key];
     }
+    NS.app?.renderScanScope?.();
   }
 
   /* ---------------------------- misc ------------------------------------- */

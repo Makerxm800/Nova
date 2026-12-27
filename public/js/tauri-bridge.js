@@ -48,16 +48,47 @@
   }
   const adaptEntries = (list) => (Array.isArray(list) ? list.map(adaptEntry).filter(Boolean) : []);
 
+  /* Scan-scope fields the Rust side reports (status + scan results):
+     scope 'all'|'folders', scopePaths [..], rootCounts {path: count} or
+     [{path, count}]. Normalised here so the app sees one shape. */
+  function adaptScopeFields(r) {
+    if (!r || typeof r !== 'object') return {};
+    const out = {};
+    const scope = r.scope || r.scanScope || r.scan_scope;
+    if (scope === 'all' || scope === 'folders') out.scope = scope;
+    const paths = r.scopePaths || r.scope_paths || r.scanPaths || r.scan_paths;
+    if (Array.isArray(paths)) out.scopePaths = paths.map((p) => (typeof p === 'string' ? p : p && p.path)).filter(Boolean);
+    const rc = r.rootCounts || r.root_counts;
+    if (rc && typeof rc === 'object') {
+      out.rootCounts = {};
+      if (Array.isArray(rc)) {
+        for (const item of rc) {
+          if (item && item.path != null) out.rootCounts[String(item.path)] = item.count || 0;
+        }
+      } else {
+        for (const [k, v] of Object.entries(rc)) out.rootCounts[k] = typeof v === 'number' ? v : (v && v.count) || 0;
+      }
+    }
+    return out;
+  }
+
   function adaptScan(result) {
     if (Array.isArray(result)) return { ok: true, entries: adaptEntries(result) };
     if (!result || typeof result !== 'object') return { ok: false, entries: [], error: 'empty scan result' };
+    const entries = adaptEntries(result.entries || result.files || []);
+    const count = result.count != null ? result.count
+      : (result.indexed != null ? result.indexed : undefined);
     return {
       ok: result.ok !== false,
-      entries: adaptEntries(result.entries || result.files || []),
+      entries,
       took: result.took || result.tookMs || result.elapsedMs || 0,
-      count: result.count != null ? result.count : undefined,
+      count,
+      // Final scan result may be counts-only: entries already streamed in
+      // throttled batches, so an empty entries list is success, not failure.
+      countsOnly: !entries.length && count != null && count > 0,
       roots: result.roots || undefined,
       error: result.error || undefined,
+      ...adaptScopeFields(result),
     };
   }
   const asOk = (r) => (r && typeof r === 'object' ? { ok: r.ok !== false, ...r } : { ok: r !== false });
@@ -133,6 +164,29 @@
       catch (err) { return { ok: false, entries: [], error: String(err) }; }
     },
 
+    /* Scan only the chosen folders. Batches stream via onScanProgress
+       (throttled Rust-side); the final result may be counts-only. */
+    async scanPaths(paths, opts = {}) {
+      try {
+        return adaptScan(await invoke('scan_paths', {
+          paths: (paths || []).map(String),
+          opts: snakeOptions(opts),
+        }));
+      } catch (err) { return { ok: false, entries: [], error: String(err) }; }
+    },
+
+    /* Tell the shell what to index/watch: 'all' drives or 'folders' only.
+       Switching to folders stops any all-drive scan Rust-side. */
+    async setScanScope(scope, paths = []) {
+      try {
+        const r = await invoke('set_scan_scope', {
+          scope: scope === 'folders' ? 'folders' : 'all',
+          paths: (paths || []).map(String),
+        });
+        return { ...asOk(r), ...adaptScopeFields(r) };
+      } catch (err) { return { ok: false, error: String(err) }; }
+    },
+
     onScanProgress(cb) {
       const offProgress = listen('nova://scan-progress', (p) => cb(normalizeProgress(p)));
       const offBatch = listen('nova://scan-batch', (p) => cb(normalizeProgress({ ...p, count: p.scanned, done: false })));
@@ -196,7 +250,7 @@
     async indexStatus() {
       try {
         const r = await invoke('index_status');
-        return r && typeof r === 'object' ? { ok: true, ...r } : { ok: false };
+        return r && typeof r === 'object' ? { ok: true, ...r, ...adaptScopeFields(r) } : { ok: false };
       } catch { return { ok: false }; }
     },
     async setIndexOptions(opts) {
@@ -214,6 +268,8 @@
           roots: r.roots || [],
           status: r.status || null,
           lastScan: r.lastScan || r.last_scan || 0,
+          ...adaptScopeFields(r),
+          ...adaptScopeFields(r.status),
         };
       } catch (err) { return { ok: false, entries: [], error: String(err) }; }
     },
