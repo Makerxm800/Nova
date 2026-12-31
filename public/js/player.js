@@ -29,6 +29,51 @@
 
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+  /* ------------------------- audible-by-default -------------------------- */
+  // Root cause of silent previews on Windows: media is served cross-origin
+  // by the Tauri asset protocol (http://asset.localhost vs the app origin
+  // http://tauri.localhost). Routing a no-CORS media element through
+  // createMediaElementSource() makes WebAudio output SILENCE (tainted
+  // source) while the picture keeps playing. The asset protocol does send
+  // Access-Control-Allow-Origin for the window origin, so media elements
+  // must opt into CORS mode with crossorigin="anonymous" — and the analyser
+  // must never be wired to an element that is not CORS-clean.
+  const RESTORE_VOLUME = 0.8;
+  function corsAttrFor(src) {
+    if (!src) return '';
+    if (/^(blob:|data:|asset:)/i.test(src)) return ' crossorigin="anonymous"';
+    try {
+      const u = new URL(src, window.location.href);
+      if (u.origin === window.location.origin || u.hostname === 'asset.localhost') {
+        return ' crossorigin="anonymous"';
+      }
+    } catch {}
+    return '';
+  }
+  function isCorsClean(media) {
+    if (!media) return false;
+    const src = media.currentSrc || media.src || '';
+    if (!src) return false;
+    if (/^(blob:|data:)/i.test(src)) return true;
+    if (media.crossOrigin) return true; // CORS-mode fetch; asset protocol sends ACAO
+    try { return new URL(src, window.location.href).origin === window.location.origin; }
+    catch { return false; }
+  }
+  // Persisted volume/mute from older versions: a stored 0 used to load as
+  // volume 0 + not muted + a plain volume icon — silent with no explanation.
+  // It now loads as an explicit, clearly-labelled muted state.
+  function initialVolumeState(savedVolume, savedMuted) {
+    const v = parseFloat(savedVolume);
+    const volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+    return { volume, muted: savedMuted === '1' || volume === 0 };
+  }
+  function toggleMuteState(state, lastAudible) {
+    if (state.muted || state.volume === 0) {
+      return { volume: state.volume === 0 ? (lastAudible || RESTORE_VOLUME) : state.volume, muted: false };
+    }
+    return { volume: state.volume, muted: true };
+  }
+
   // Some embedded/headless engines implement <video> but throw in load().
   // Probe once so a preview never breaks the whole render pass.
   const CAN_LOAD = (() => {
@@ -51,31 +96,81 @@
   };
 
   /* ----------------------------- spectrum -------------------------------- */
-  // One AudioContext + analyser per document; wired lazily on first play so
-  // autoplay policies never complain.
+  // One AudioContext + analyser per document. The analyser is a tap, never a
+  // gate: the element is wired source -> analyser -> destination ONLY when
+  // (a) the media is CORS-clean (otherwise WebAudio outputs silence) and
+  // (b) the context is actually running (a suspended context also outputs
+  // silence). Until both hold, the element plays direct and audible and the
+  // spectrum draws its fallback bars.
   let actx = null;
   let analyser = null;
   let sourceMap = new WeakMap();
 
-  function ensureAnalyser(media) {
+  function resumeAudio() {
+    if (actx && actx.state === 'suspended') {
+      try { const p = actx.resume(); if (p && p.catch) p.catch(() => {}); } catch {}
+    }
+  }
+
+  function wireAnalyser(media, onWired) {
+    if (!media || !isCorsClean(media)) return null;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     try {
       if (!actx) actx = new AC();
-      if (actx.state === 'suspended') actx.resume();
       if (!analyser) {
         analyser = actx.createAnalyser();
         analyser.fftSize = 512;
         analyser.smoothingTimeConstant = 0.82;
         analyser.connect(actx.destination);
       }
-      if (!sourceMap.has(media)) {
-        const src = actx.createMediaElementSource(media);
-        src.connect(analyser);
-        sourceMap.set(media, src);
-      }
-      return analyser;
+      const connect = () => {
+        if (actx.state !== 'running') return false;
+        if (!sourceMap.has(media)) {
+          const src = actx.createMediaElementSource(media);
+          src.connect(analyser);
+          sourceMap.set(media, src);
+        }
+        if (onWired) onWired(analyser);
+        return true;
+      };
+      if (connect()) return analyser;
+      // Suspended (created outside a user gesture, e.g. queue autoplay):
+      // keep direct audible playback; wire only once the context runs.
+      try {
+        const p = actx.resume && actx.resume();
+        if (p && p.then) p.then(() => connect()).catch(() => {});
+      } catch {}
+      return null;
     } catch { return null; }
+  }
+
+  /* Single play() path: resumes/wires audio for music only (video never
+     goes through WebAudio — it has no spectrum and direct output cannot be
+     taint-silenced), and a rejected play() is reported, never swallowed. */
+  function playMedia(media, opts = {}) {
+    if (!media || !media.src) {
+      if (opts.onBlocked) opts.onBlocked(new Error('no playable source'));
+      return Promise.resolve(false);
+    }
+    if (opts.kind === 'audio') wireAnalyser(media);
+    else resumeAudio();
+    let attempt;
+    try { attempt = media.play(); } catch (err) {
+      if (opts.onBlocked) opts.onBlocked(err);
+      return Promise.resolve(false);
+    }
+    if (attempt && attempt.then) {
+      return attempt.then(() => {
+        if (opts.onPlaying) opts.onPlaying();
+        return true;
+      }).catch((err) => {
+        if (opts.onBlocked) opts.onBlocked(err);
+        return false;
+      });
+    }
+    if (opts.onPlaying) opts.onPlaying();
+    return Promise.resolve(true);
   }
 
   function drawSpectrum(canvas, media, fallbackSeed) {
@@ -90,8 +185,10 @@
     const gap = 2;
     const bw = Math.max(2, (w - gap * (bars - 1)) / bars);
     const seed = fallbackSeed || 1;
-    const an = ensureAnalyser(media);
-    const data = an ? new Uint8Array(an.frequencyBinCount) : null;
+    let an = null;
+    let data = null;
+    an = wireAnalyser(media, (a) => { an = a; data = new Uint8Array(a.frequencyBinCount); });
+    if (an && !data) data = new Uint8Array(an.frequencyBinCount);
     let raf = 0;
 
     const paint = (time) => {
@@ -103,10 +200,10 @@
       ctx.fillStyle = grad;
       ctx.shadowColor = 'rgba(139,92,246,.45)';
       ctx.shadowBlur = 10;
-      if (an) an.getByteFrequencyData(data);
+      if (an && data) an.getByteFrequencyData(data);
       for (let i = 0; i < bars; i++) {
         let v;
-        if (an) {
+        if (an && data) {
           // log-ish sampling so bass doesn't own the whole bar field
           const idx = Math.min(data.length - 1, Math.floor(Math.pow(i / bars, 1.6) * (data.length * .7)));
           v = data[idx] / 255;
@@ -140,7 +237,7 @@
     return `<div class="np np-cinema np-video-shell" data-player="video" data-key="${key}" ${opts.compact ? 'data-compact="1"' : ''}>
       <div class="np-stage">
         <div class="np-video${opts.floating ? ' floating' : ''}">
-          ${src ? `<video data-media src="${esc(src)}" playsinline preload="metadata" ${entry.thumb ? `poster="${esc(entry.thumb)}"` : ''}></video>` : `
+          ${src ? `<video data-media src="${esc(src)}"${corsAttrFor(src)} playsinline preload="metadata" ${entry.thumb ? `poster="${esc(entry.thumb)}"` : ''}></video>` : `
             <div class="np-poster">${entry.thumb ? `<img src="${esc(entry.thumb)}" alt="">` : ''}
               <span class="np-play-badge">${icon('video', { size: 28 })}</span></div>`}
           <div class="np-cine-top">
@@ -166,8 +263,9 @@
               <span class="np-time"><b data-cur>0:00</b><i>/</i><span data-dur>${fmt(m.duration || 0)}</span><button class="np-remain" data-act="remain" title="Toggle remaining time" data-remain></button></span>
               <span class="np-spacer"></span>
               <div class="np-volgroup">
-                <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute">${icon('volume', { size: 17 })}</button>
+                <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false">${icon('volume', { size: 17 })}</button>
                 <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+                <span class="np-muted-badge" data-muted-badge hidden>Muted</span>
               </div>
               <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
               <button class="np-btn" data-act="pip" title="Picture in picture" aria-label="Picture in picture">${icon('pip', { size: 17 })}</button>
@@ -235,14 +333,15 @@
             <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
             <button class="np-btn" data-act="shuffle" title="Shuffle queue">${icon('shuffle', { size: 15 })}</button>
             <button class="np-btn" data-act="loop" title="Repeat: off → all → one">${icon('repeat', { size: 15 })}<i class="np-loop-one" hidden>1</i></button>
-            <button class="np-btn" data-act="mute" title="Mute">${icon('volume', { size: 15 })}</button>
+            <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false">${icon('volume', { size: 15 })}</button>
             <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+            <span class="np-muted-badge" data-muted-badge hidden>Muted</span>
           </div>
         </div>
       </div>
       ${queueHTML}
       ${m.sampleRate ? `<div class="np-foot"><span class="np-rate">${esc(m.sampleRate)}</span><span class="np-format">${esc((entry.ext || '').toUpperCase())} · ${esc(fmtBytesShort(entry.size))}</span></div>` : ''}
-      ${src ? `<audio data-media src="${esc(src)}" preload="metadata"></audio>`
+      ${src ? `<audio data-media src="${esc(src)}"${corsAttrFor(src)} preload="metadata"></audio>`
         : `<audio data-media preload="none"></audio><div class="np-hint">${icon('info', { size: 12 })} Audio bytes are not loaded yet — open the preview again or index the folder to play it here.</div>`}
     </div>`;
   }
@@ -342,14 +441,52 @@
     const track = root.querySelector('.np-track');
     const playBtns = root.querySelectorAll('[data-act="toggle"]');
 
-    // Restore the listener's volume across previews and sessions.
-    try {
-      const savedVol = parseFloat(localStorage.getItem('nova-volume'));
-      if (media && Number.isFinite(savedVol)) {
-        media.volume = Math.min(1, Math.max(0, savedVol));
-        root.querySelectorAll('[data-act="vol"]').forEach((v) => { v.value = media.volume; });
-      }
-    } catch {}
+    // Restore volume/mute across previews and sessions, with the state
+    // always visible: icon, slider, aria and a "Muted" badge agree.
+    let lastAudible = RESTORE_VOLUME;
+    const syncVolume = () => {
+      if (!media) return;
+      const silent = media.muted || media.volume === 0;
+      root.classList.toggle('is-muted', silent);
+      root.querySelectorAll('[data-act="vol"]').forEach((v) => {
+        v.value = media.volume;
+        v.setAttribute('aria-valuetext', silent ? 'Muted' : `${Math.round(media.volume * 100)}%`);
+      });
+      root.querySelectorAll('[data-act="mute"]').forEach((b) => {
+        b.classList.toggle('on', silent);
+        b.innerHTML = icon(silent ? 'volumeOff' : 'volume', { size: kind === 'video' ? 17 : 15 });
+        b.title = silent ? 'Muted — click to unmute (M)' : 'Mute (M)';
+        b.setAttribute('aria-label', silent ? 'Unmute' : 'Mute');
+        b.setAttribute('aria-pressed', String(silent));
+      });
+      root.querySelectorAll('[data-muted-badge]').forEach((b) => { b.hidden = !silent; });
+      if (media.volume > 0) lastAudible = media.volume;
+    };
+    const persistVolume = () => {
+      try {
+        localStorage.setItem('nova-volume', String(media.volume));
+        localStorage.setItem('nova-muted', media.muted ? '1' : '0');
+      } catch {}
+    };
+    const toggleMute = () => {
+      if (!media) return;
+      const next = toggleMuteState({ volume: media.volume, muted: media.muted }, lastAudible);
+      media.volume = next.volume;
+      media.muted = next.muted;
+      persistVolume();
+      syncVolume();
+    };
+    s.syncVolume = syncVolume;
+    s.toggleMute = toggleMute;
+    if (media) {
+      try {
+        const st = initialVolumeState(
+          localStorage.getItem('nova-volume'), localStorage.getItem('nova-muted'));
+        media.volume = st.volume;
+        media.muted = st.muted;
+      } catch {}
+      syncVolume();
+    }
     const loadingEl = root.querySelector('[data-loading]');
     const setLoading = (on) => { if (loadingEl) loadingEl.hidden = !on; };
     const flash = (name) => {
@@ -383,6 +520,8 @@
     const syncPlay = () => {
       const playing = media && !media.paused && !media.ended;
       root.classList.toggle('playing', !!playing);
+      root.dataset.state = playing ? 'playing' : 'paused';
+      if (playing) root.classList.remove('np-blocked');
       playBtns.forEach((b) => { b.innerHTML = playing ? icon('pause', { size: b.classList.contains('np-play') ? 15 : 18 }) : icon('play', { size: b.classList.contains('np-play') ? 15 : 18 }); });
       const big = root.querySelector('.np-bigplay');
       if (big) big.classList.toggle('gone', !!playing);
@@ -397,6 +536,25 @@
       stopSpectrum = drawSpectrum(canvas, media, NS.util.hashString(s.entry ? s.entry.name : 'nova'));
       s.cleanup = () => { if (stopSpectrum) { stopSpectrum(); stopSpectrum = null; } };
     };
+
+    /* Every play intent goes through here so a blocked/rejected play()
+       lands in an honest paused state with the big play button showing. */
+    const requestPlay = (opts = {}) => playMedia(media, {
+      kind,
+      onPlaying: () => { root.classList.remove('np-blocked'); syncPlay(); },
+      onBlocked: () => {
+        root.classList.add('np-blocked');
+        syncPlay();
+        if (!opts.quiet) NS.ui.toast('Playback was blocked — press play to hear it', 'warn', 'info');
+      },
+    });
+    s.play = requestPlay;
+    // A real user gesture is the moment a suspended context can start and
+    // the spectrum tap can wire without ever silencing the music.
+    root.addEventListener('pointerdown', () => {
+      if (kind === 'audio' && media && !media.paused) wireAnalyser(media);
+      else resumeAudio();
+    });
 
     let raf = 0;
     const tick = () => { paintProgress(); raf = requestAnimationFrame(tick); };
@@ -426,10 +584,11 @@
       media.addEventListener('playing', () => setLoading(false));
       media.addEventListener('canplay', () => setLoading(false));
       media.addEventListener('play', () => { pauseOthers(s); syncPlay(); setLoading(false); });
+      media.addEventListener('volumechange', syncVolume);
       media.addEventListener('pause', syncPlay);
       media.addEventListener('ended', () => {
         syncPlay();
-        if (s._repeat === 'one') { media.currentTime = 0; media.play().catch(() => {}); return; }
+        if (s._repeat === 'one') { media.currentTime = 0; requestPlay({ quiet: true }); return; }
         if (s.opts && s.opts.onEnded) { s.opts.onEnded(s); return; }
         if (kind === 'audio' && s._repeat === 'all' && s.opts && s.opts.onNext) s.opts.onNext();
         else if (kind === 'audio' && s.opts && s.opts.onNext && s._autoNext !== false) s.opts.onNext();
@@ -514,8 +673,16 @@
       }
       if (media.paused) {
         if (media.readyState === 0) safeLoad(media);
-        ensureAnalyser(media);
-        media.play().catch(() => NS.ui.toast('Playback blocked — press play again', 'warn', 'info'));
+        // Pressing play means "let me hear it": a persisted volume of 0
+        // (the old silent state) is restored to audible. An intentional
+        // mute at a real volume is kept — and the Muted badge shows it.
+        if (media.volume === 0) {
+          media.volume = lastAudible || RESTORE_VOLUME;
+          media.muted = false;
+          persistVolume();
+          syncVolume();
+        }
+        requestPlay();
       } else safePause(media);
     }
 
@@ -527,10 +694,7 @@
         if (act.closest('.np-track') && act.tagName !== 'BUTTON') return;
         toggle();
       } else if (name === 'mute') {
-        if (!media) return;
-        media.muted = !media.muted;
-        act.classList.toggle('on', media.muted);
-        act.innerHTML = icon(media.muted ? 'volumeOff' : 'volume', { size: 15 });
+        toggleMute();
       } else if (name === 'speed') {
         if (!media) return;
         const i = SPEEDS.findIndex((v) => Math.abs(v - media.playbackRate) < 0.01);
@@ -614,8 +778,8 @@
       if (ev.target.dataset.act === 'vol' && media) {
         media.volume = Number(ev.target.value);
         media.muted = media.volume === 0;
-        try { localStorage.setItem('nova-volume', String(media.volume)); } catch {}
-        root.querySelectorAll('[data-act="vol"]').forEach((v) => { if (v !== ev.target) v.value = media.volume; });
+        persistVolume();
+        syncVolume();
       }
     });
 
@@ -628,15 +792,10 @@
       else if (ev.key === 'l' || ev.key === 'L') { if (media) { media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 10); flash('fwd10'); } }
       else if (ev.key === 'ArrowRight') { if (media) media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 5); }
       else if (ev.key === 'ArrowLeft') { if (media) media.currentTime = Math.max(0, media.currentTime - 5); }
-      else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (media) { media.volume = Math.min(1, media.volume + 0.1); media.muted = false; } }
-      else if (ev.key === 'ArrowDown') { ev.preventDefault(); if (media) media.volume = Math.max(0, media.volume - 0.1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (media) { media.volume = Math.min(1, media.volume + 0.1); media.muted = false; persistVolume(); syncVolume(); } }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); if (media) { media.volume = Math.max(0, media.volume - 0.1); media.muted = media.volume === 0; persistVolume(); syncVolume(); } }
       else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); if (kind === 'video') toggleFullscreen(root); }
-      else if (ev.key === 'm' || ev.key === 'M') {
-        if (!media) return;
-        media.muted = !media.muted;
-        const b = root.querySelector('[data-act="mute"]');
-        if (b) { b.classList.toggle('on', media.muted); b.innerHTML = icon(media.muted ? 'volumeOff' : 'volume', { size: 17 }); }
-      }
+      else if (ev.key === 'm' || ev.key === 'M') { toggleMute(); }
     }, true);
   }
 
@@ -671,5 +830,20 @@
     });
   }
 
-  NS.player = { videoMarkup, audioMarkup, mount, unmount, unmountAll, fmt, SPEEDS };
+  /* Play the mounted player inside a container (preview autoplay, queue
+     advance, lightbox) through the same honest play path as the button. */
+  function playIn(container, opts = {}) {
+    let found = null;
+    players.forEach((s) => {
+      if (container && (s.root === container || container.contains(s.root))) found = s;
+    });
+    if (found && found.play) return found.play(opts);
+    const media = container && container.querySelector('[data-media]');
+    return playMedia(media, { kind: container && container.querySelector('[data-player="audio"]') ? 'audio' : 'video' });
+  }
+
+  NS.player = {
+    videoMarkup, audioMarkup, mount, unmount, unmountAll, fmt, SPEEDS, playIn,
+    _audio: { corsAttrFor, isCorsClean, initialVolumeState, toggleMuteState, wireAnalyser, playMedia, RESTORE_VOLUME },
+  };
 })();
