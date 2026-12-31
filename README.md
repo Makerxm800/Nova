@@ -26,6 +26,10 @@ telemetry, no uploading your file list anywhere.
 - **Private by design** — the index lives on your disk, in your user profile.
   Nothing leaves the machine.
 - **Light, dark or device theme**, with settings in a small popup over the app.
+- **Silent updates** — Settings → Updates checks the latest GitHub release,
+  downloads and verifies the right build for your platform, installs it
+  silently in place and restarts Nova. Settings and your index stay put.
+  Portable and .deb copies download the matching file instead, honestly.
 
 ## Screenshots
 
@@ -41,11 +45,11 @@ telemetry, no uploading your file list anywhere.
 
 | Platform | Download |
 | --- | --- |
-| Windows x64 | `Nova-Search-2.0.1-windows-x64-setup.exe` or `Nova-Search-2.0.1-windows-x64-portable.zip` |
-| Windows x86 | `Nova-Search-2.0.1-windows-x86-setup.exe` or `Nova-Search-2.0.1-windows-x86-portable.zip` |
-| macOS (Apple silicon) | `Nova-Search-2.0.1-macos-arm64.dmg` |
-| macOS (Intel) | `Nova-Search-2.0.1-macos-x64.dmg` |
-| Linux x64 | `Nova-Search-2.0.1-linux-x64.AppImage` or `Nova-Search-2.0.1-linux-x64.deb` |
+| Windows x64 | `Nova-Search-2.0.2-windows-x64-setup.exe` or `Nova-Search-2.0.2-windows-x64-portable.zip` |
+| Windows x86 | `Nova-Search-2.0.2-windows-x86-setup.exe` or `Nova-Search-2.0.2-windows-x86-portable.zip` |
+| macOS (Apple silicon) | `Nova-Search-2.0.2-macos-arm64.dmg` |
+| macOS (Intel) | `Nova-Search-2.0.2-macos-x64.dmg` |
+| Linux x64 | `Nova-Search-2.0.2-linux-x64.AppImage` or `Nova-Search-2.0.2-linux-x64.deb` |
 
 Downloads are small — the Windows setup is expected to be roughly 3–6 MB.
 The portable ZIP needs no install: unzip and run `Nova Search.exe`.
