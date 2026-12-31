@@ -195,7 +195,35 @@
     onIndexChanged(cb) { return listen('nova://index-changed', cb); },
     // Electron-era names kept harmless if older UI paths probe for them.
     onMenu() { return () => {}; },
-    onWindowState() { return () => {}; },
+    /* Real maximized state, so snap / Win+Up / double-click never leave
+       the caption glyph lying. Resize events + a slow safety poll ask
+       Rust is-maximized; cb fires only on change. */
+    onWindowState(cb) {
+      let last = null; let dead = false; let timer = 0;
+      const check = async () => {
+        try {
+          const r = await invoke('window_action', { action: 'is-maximized' });
+          const maximized = !!(r && r.maximized);
+          if (!dead && maximized !== last) { last = maximized; cb({ maximized }); }
+        } catch {}
+      };
+      const onResize = () => { clearTimeout(timer); timer = setTimeout(check, 60); };
+      window.addEventListener('resize', onResize);
+      const poll = setInterval(check, 4000);
+      check();
+      return () => { dead = true; clearInterval(poll); clearTimeout(timer); window.removeEventListener('resize', onResize); };
+    },
+
+    /* Filesystem path -> asset-protocol URL (http://asset.localhost/… on
+       Windows, asset://localhost/… elsewhere). The asset protocol sends
+       Access-Control-Allow-Origin for the window origin and honours range
+       requests, so media elements must use crossorigin="anonymous" to be
+       CORS-clean for WebAudio (see player.js) — without it they are
+       taint-silenced when routed through an analyser. */
+    assetUrl(path) {
+      if (!path || !internals.convertFileSrc) return '';
+      try { return internals.convertFileSrc(String(path)); } catch { return ''; }
+    },
 
     async readPreview(path, opts = {}) {
       try {
@@ -203,8 +231,8 @@
         if (!r || typeof r !== 'object') return { ok: false };
         const out = { ok: r.ok !== false, ...r };
         // Rust returns the raw file path for media; Tauri asset protocol serves it.
-        if (out.url && internals.convertFileSrc && !/^(https?:|data:|blob:|asset:)/.test(out.url)) {
-          try { out.url = internals.convertFileSrc(out.url); } catch {}
+        if (out.url && !/^(https?:|data:|blob:|asset:)/.test(out.url)) {
+          out.url = this.assetUrl(out.url) || out.url;
         }
         return out;
       } catch (err) { return { ok: false, error: String(err) }; }
@@ -284,9 +312,25 @@
           updateAvailable: !!(r.updateAvailable || r.update_available || r.available),
           url: r.url || r.releaseUrl || r.release_url || r.html_url,
           notes: r.notes || r.body || '',
+          installKind: r.installKind || null,
+          canSilent: !!r.canSilent,
+          manualReason: r.manualReason || null,
+          asset: r.asset || null,
+          error: r.error || null,
         };
       } catch (err) { return { ok: false, error: String(err) }; }
     },
+
+    /* Silent update: Rust downloads + verifies the matching asset,
+       emits nova://update-progress, installs in place via a helper and
+       relaunches (or reveals a manual download for portable/.deb). */
+    async installUpdate() {
+      try {
+        const r = await invoke('install_update');
+        return r && typeof r === 'object' ? { ok: r.ok !== false, ...r } : { ok: false, state: 'error', error: 'Empty update result' };
+      } catch (err) { return { ok: false, state: 'error', error: String(err) }; }
+    },
+    onUpdateProgress(cb) { return listen('nova://update-progress', cb); },
 
     /** Real OS file icon when the Rust side provides file_icon; else null
         and the UI falls back to Nova's per-type icons (never letter tiles). */

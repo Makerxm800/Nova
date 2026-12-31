@@ -62,7 +62,7 @@ css = css.replace(/url\((['"]?)([^'")]+)\1\)/g, (full, quote, ref) => {
 });
 
 /* -------------------------------- js ------------------------------------ */
-const ORDER = ['tauri-bridge', 'core', 'store', 'search', 'player', 'bootstrap', 'preview', 'ui', 'app'];
+const ORDER = ['tauri-bridge', 'core', 'store', 'search', 'player', 'bootstrap', 'preview', 'update', 'ui', 'app'];
 let js = ORDER.map((name) => {
   const src = read(path.join(pub, 'js', `${name}.js`));
   // Guard against a stray </script> inside a string breaking the inline tag.

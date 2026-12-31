@@ -221,17 +221,37 @@
     // CSS hides .win-ctrls unless body.is-desktop (browser keeps its own).
     document.body.classList.toggle('is-desktop', desktop);
     const ctrls = $$('.win-ctrls .win-btn');
+    // Maximize button tells the truth: glyph, tooltip and aria-label all
+    // swap between Maximise and Restore with the real window state.
+    const syncMaxBtn = () => {
+      const maxBtn = ctrls.find((b) => b.dataset.win === 'max');
+      if (!maxBtn) return;
+      const label = document.body.classList.contains('maximized') ? 'Restore' : 'Maximise';
+      maxBtn.title = label;
+      maxBtn.setAttribute('aria-label', label);
+    };
+    const runWin = (action) => {
+      if (desktop) {
+        if (action === 'max') { document.body.classList.toggle('maximized'); syncMaxBtn(); }
+        window.nova.window(action);
+      } else if (action === 'close') toast('Closing is handled by the host window', 'info');
+    };
     ctrls.forEach((btn) => {
       // Instant: fire on pointerdown, no debounce/transition in the way.
+      let lastPointer = 0;
       btn.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
-        const action = btn.dataset.win;
-        if (desktop) {
-          if (action === 'max') document.body.classList.toggle('maximized');
-          window.nova.window(action);
-        } else if (action === 'close') toast('Closing is handled by the host window', 'info');
+        lastPointer = Date.now();
+        runWin(btn.dataset.win);
+      });
+      // Keyboard Enter/Space fires click without pointerdown — honour it,
+      // but never double-fire after a real pointer press.
+      btn.addEventListener('click', () => {
+        if (Date.now() - lastPointer < 700) return;
+        runWin(btn.dataset.win);
       });
     });
+    syncMaxBtn();
     // Double-click the titlebar toggles maximize (frameless shell: the
     // drag region alone does not guarantee this on every platform).
     const titlebar = document.getElementById('titlebar');
@@ -239,6 +259,7 @@
       titlebar.addEventListener('dblclick', (ev) => {
         if (ev.target.closest('button')) return;
         document.body.classList.toggle('maximized');
+        syncMaxBtn();
         window.nova.window('max');
       });
     }
@@ -255,6 +276,7 @@
       });
       window.nova.onWindowState?.(({ maximized }) => {
         document.body.classList.toggle('maximized', maximized);
+        syncMaxBtn();
       });
     }
     const privacy = $('#tbPrivacy');
@@ -355,6 +377,7 @@
     bindSwitch('#setHistory', 'rememberHistory');
     bindSwitch('#setIncludeHidden', 'showHidden');
     bindSwitch('#setIncludeSystem', 'includeSystem');
+    bindSwitch('#setAutoUpdate', 'autoCheckUpdates');
 
     $$('#setTextSize .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.textsizeVal === (s.textSize || 'normal'));
@@ -427,7 +450,7 @@
     $$('#setTheme .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === s.theme));
     $$('#setAccent button').forEach((b) => b.classList.toggle('active', b.dataset.accent === s.accent));
     $$('#setDensity .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.densityVal === s.density));
-    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory', '#setIncludeHidden': 'showHidden', '#setIncludeSystem': 'includeSystem' };
+    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory', '#setIncludeHidden': 'showHidden', '#setIncludeSystem': 'includeSystem', '#setAutoUpdate': 'autoCheckUpdates' };
     $$('#setTextSize .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.textsizeVal === (s.textSize || 'normal')));
     for (const [sel, key] of Object.entries(map)) {
       const input = $(sel);

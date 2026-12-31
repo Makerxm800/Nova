@@ -213,7 +213,7 @@ test('latency: 500k-entry index answers common queries within a generous bound',
 
 /* ------------------------- frameless window chrome ---------------------- */
 
-test('chrome: exactly one custom caption set, drag region, hidden off-desktop, v2.0.1', () => {
+test('chrome: exactly one custom caption set, drag region, hidden off-desktop, v2.0.2', () => {
   const html = readFileSync(new URL('../public/index.html', import.meta.url), 'utf8');
   const css = readFileSync(new URL('../public/css/style.css', import.meta.url), 'utf8');
   const core = readFileSync(new URL('../public/js/core.js', import.meta.url), 'utf8');
@@ -221,7 +221,7 @@ test('chrome: exactly one custom caption set, drag region, hidden off-desktop, v
   assert.equal((html.match(/data-win=/g) || []).length, 3);
   assert.match(html, /<header class="titlebar" id="titlebar" data-tauri-drag-region(="deep")?>/);
   assert.match(css, /body:not\(\.is-desktop\) \.win-ctrls \{ display: none; \}/);
-  assert.match(core, /NS\.version = '2\.0\.1'/);
+  assert.match(core, /NS\.version = '2\.0\.2'/);
   assert.ok(!html.includes('2.0.0'), 'index.html version strings bumped');
   assert.match(html, /id="setScanScope"/);
   assert.match(html, /data-scan-scope="all"/);

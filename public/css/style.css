@@ -2626,3 +2626,76 @@ body.maximized .win-btn .win-ic-restore { display: block; }
 /* Virtual rows re-render on every scroll frame: entrance animation there
    is flicker + repaint cost, not polish. Grid/first paint keep it. */
 .result-list.virtual .row { animation: none; will-change: auto; }
+
+/* ==== player audio state (v2.0.2, delimited — muted/blocked must be obvious) ==== */
+.np-muted-badge {
+  flex: 0 0 auto; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  color: #fff; background: #dc2626; border-radius: 999px; padding: 2px 8px;
+  text-transform: uppercase; white-space: nowrap;
+}
+.np.is-muted .np-vol { opacity: .45; }
+.np.is-muted [data-act="mute"] { color: #f87171; }
+.np-blocked .np-bigplay { opacity: 1; pointer-events: auto; }
+.np-blocked .np-art-play { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* ==== end player audio state ==== */
+
+/* ==== window controls + every close X (v2.0.2) ====
+   Caption buttons make sense when used: wide Windows hit areas, X flush
+   to the top-right corner, glyphs big enough to read, obvious hover
+   (X red like Windows), pressed + keyboard focus visible in both themes.
+   The glyphs themselves never spin/morph/bounce — fade/color only. */
+body.is-desktop .titlebar { padding-right: 0; }
+.win-ctrls { margin-right: 0; align-self: stretch; height: 100%; }
+.win-btn {
+  width: 48px; min-height: 38px; height: 100%;
+  color: var(--text-2); cursor: pointer; outline: none;
+  transition: background-color .1s ease, color .1s ease;
+}
+.win-btn svg { width: 13px; height: 13px; stroke-width: 1.35; flex: 0 0 auto; }
+.win-btn:hover { background: rgba(255,255,255,.12); color: #fff; }
+.win-btn:active { background: rgba(255,255,255,.20); color: #fff; }
+.win-btn.danger:hover { background: #e81123; color: #fff; }
+.win-btn.danger:active { background: #c50f1f; color: #fff; }
+.win-btn:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+[data-theme='light'] .win-btn { color: var(--text); }
+[data-theme='light'] .win-btn:hover { background: rgba(0,0,0,.08); color: var(--text); }
+[data-theme='light'] .win-btn:active { background: rgba(0,0,0,.14); color: var(--text); }
+[data-theme='light'] .win-btn.danger:hover { background: #e81123; color: #fff; }
+[data-theme='light'] .win-btn.danger:active { background: #c50f1f; color: #fff; }
+/* maximize/restore: exactly one glyph, driven by window state */
+.win-btn .win-ic-restore { display: none; }
+body.maximized .win-btn .win-ic-max { display: none; }
+body.maximized .win-btn .win-ic-restore { display: block; }
+
+/* Every other close X: same standard — clear glyph, real hit area,
+   obvious hover, no scale/spin garbage on the X. */
+.icon-btn { width: 34px; height: 34px; color: var(--text-2); transition: background-color .12s ease, color .12s ease; }
+.icon-btn [data-icon] { width: 17px; height: 17px; }
+.icon-btn:hover { color: var(--text); background: var(--panel-3); }
+.icon-btn:active { transform: none; background: var(--panel-2); }
+.icon-btn:focus-visible, .clear-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.icon-btn.tiny { width: 28px; height: 28px; }
+.icon-btn.tiny [data-icon] { width: 14px; height: 14px; }
+.sheet-close, #pvClose, #lbClose { width: 36px; height: 36px; }
+.sheet-close [data-icon], #pvClose [data-icon], #lbClose [data-icon] { width: 18px; height: 18px; }
+#lbClose:hover { background: #e81123; color: #fff; }
+.clear-btn { width: 30px; height: 30px; animation: none; transition: background-color .12s ease, color .12s ease; }
+.clear-btn [data-icon] { width: 15px; height: 15px; }
+.clear-btn:hover { transform: none; color: var(--text); background: var(--panel-3); }
+.clear-btn:active { background: var(--panel-2); }
+.hh-x, .af button, .pv-tag button {
+  min-width: 22px; min-height: 22px; display: inline-grid; place-items: center;
+  border-radius: 6px; color: var(--muted);
+  transition: background-color .12s ease, color .12s ease;
+}
+.hh-x:hover, .af button:hover, .pv-tag button:hover { background: #e81123; color: #fff; transform: none; }
+/* ==== end window controls + close X ==== */
+
+/* ==== silent updates (Settings → Updates) ==== */
+.update-progress { padding: 4px 0 10px; }
+.update-progress small { display: block; margin-top: 6px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.update-progress .meter i { transition: width .25s var(--ease-out); }
+#updateActions { padding-bottom: 6px; }
+.ghost-btn:disabled { opacity: .55; cursor: default; transform: none; }
+.ghost-btn:disabled:hover { filter: none; }
+#updateStatus { display: block; margin-top: 3px; line-height: 1.45; }

@@ -95,6 +95,7 @@
         layout: 'list',
         reducedMotion: false,
         rememberHistory: true,
+        autoCheckUpdates: false, // check GitHub on launch (never auto-install)
         // What Nova indexes: 'all' drives | 'folders' (scanPaths only) |
         // null = never chosen (first run asks; never auto-scan a whole PC).
         scanScope: null,

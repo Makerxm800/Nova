@@ -6,7 +6,7 @@
   'use strict';
 
   const NS = (window.Nova = window.Nova || {});
-  NS.version = '2.0.1';
+  NS.version = '2.0.2';
 
   /* ----------------------------------------------------------------------
      Tiny DOM / utility helpers

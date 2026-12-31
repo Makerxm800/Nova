@@ -138,6 +138,13 @@
      so treat both slash styles as safe. */
   function urlFor(p) {
     if (!p) return '';
+    // Desktop: the Tauri asset protocol streams the file (range requests +
+    // CORS headers). The old nova-preview:// scheme was an Electron leftover
+    // that no shell registers, so it could never load in the Tauri app.
+    if (window.nova && window.nova.assetUrl) {
+      const asset = window.nova.assetUrl(p);
+      if (asset) return asset;
+    }
     const clean = String(p).replace(/^file:{2,4}[/\\]+/i, '').replace(/\\/g, '/');
     return `nova-preview://local/?path=${encodeURIComponent(clean)}`;
   }
@@ -182,6 +189,7 @@
     // Real machine, real index: persistent index first (desktop load_index /
     // browser IndexedDB), first-open all-drives scan only when truly empty.
     setTimeout(() => NS.bootstrap?.autoStart?.(), 250);
+    maybeAutoCheckUpdates();
     bindScopeWheel();
     setTimeout(syncScopeFade, 300);
     document.fonts?.ready?.then(syncScopeFade).catch(() => {});
@@ -1570,7 +1578,7 @@
           if (result.text != null) { entry.content = result.text; return; }
           if (result.dataUrl || result.data_url) { entry.url = result.dataUrl || result.data_url; return; }
           if (result.base64) { entry.url = `data:${result.mime || NS.format.mimeFor(entry.name)};base64,${result.base64}`; return; }
-          if (result.url) { entry.url = /^https?:|^data:|^blob:/.test(result.url) ? result.url : urlFor(result.url); return; }
+          if (result.url) { entry.url = /^(https?:|data:|blob:|asset:)/.test(result.url) ? result.url : urlFor(result.url); return; }
           if (Array.isArray(result.entries)) { entry.meta = { ...entry.meta, archiveEntries: result.entries }; return; }
           if (result.meta) entry.meta = { ...entry.meta, ...result.meta };
         }
@@ -2796,16 +2804,92 @@
       await NS.bootstrap.pushIndexOptions();
       ui.toast('Index options saved — they apply to the next scan', 'good', 'check');
     });
-    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => checkForUpdates('updateStatus'));
-    document.getElementById('btnAboutUpdate')?.addEventListener('click', () => checkForUpdates('aboutUpdateStatus'));
+    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => checkForUpdates());
+    document.getElementById('btnInstallUpdate')?.addEventListener('click', () => installUpdate());
+    document.getElementById('btnUpdateRelease')?.addEventListener('click', () => {
+      const url = updateInfo?.url || 'https://github.com/Makerxm800/Nova/releases';
+      if (window.nova?.openPath) window.nova.openPath(url);
+      else window.open(url, '_blank', 'noreferrer');
+    });
+    document.getElementById('btnAboutUpdate')?.addEventListener('click', () => {
+      ui.closeOverlay('aboutOverlay');
+      ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope();
+      ui.openOverlay('settingsOverlay');
+      checkForUpdates();
+    });
+    // Live download/install progress from the Rust updater.
+    window.nova?.onUpdateProgress?.((p) => paintUpdateProgress(p));
   }
 
-  /* Honest update check: report the real latest, open the release page,
-     never fake-install. Desktop via bridge, browser via GitHub API. */
-  async function checkForUpdates(statusId) {
-    const status = document.getElementById(statusId);
-    const set = (html) => { if (status) status.innerHTML = html; };
-    set('Checking GitHub…');
+  /* Silent updates: the desktop shell checks the real latest GitHub
+     release, downloads + verifies the matching asset with progress,
+     installs silently in place and relaunches. Portable/.deb copies get
+     an honest manual download instead — never a silent conversion, and
+     a failure leaves the working version untouched. The browser copy
+     can only check and open the release page, and says so. */
+  let updateState = 'idle';
+  let updateInfo = null;
+
+  function setUpdateState(next, info) {
+    if (next !== updateState && !NS.update.canTransition(updateState, next)
+        && !(next === 'checking' && !NS.update.isBusy(updateState))) {
+      // Progress events can arrive out of order around a retry; the UI
+      // follows the newest real state instead of freezing.
+      if (NS.update.isBusy(updateState) && next === 'checking') return;
+    }
+    updateState = next;
+    if (info) updateInfo = { ...(updateInfo || {}), ...info };
+    paintUpdate();
+  }
+
+  function paintUpdate() {
+    const status = document.getElementById('updateStatus');
+    const current = document.getElementById('updateCurrent');
+    const actions = document.getElementById('updateActions');
+    const checkBtn = document.getElementById('btnCheckUpdate');
+    const installBtn = document.getElementById('btnInstallUpdate');
+    const label = document.getElementById('installUpdateLabel');
+    const progress = document.getElementById('updateProgress');
+    if (current) current.textContent = NS.version;
+    if (status) status.textContent = NS.update.statusText(updateState, updateInfo, NS.version);
+    const busy = NS.update.isBusy(updateState);
+    if (checkBtn) {
+      checkBtn.disabled = busy;
+      checkBtn.innerHTML = updateState === 'error'
+        ? '<span data-icon="refresh"></span>Try again'
+        : '<span data-icon="refresh"></span>Check for updates';
+      // Re-hydrate the icon span the same way boot does.
+      checkBtn.querySelectorAll('[data-icon]').forEach((n) => { n.innerHTML = icon(n.dataset.icon, { size: 15 }); });
+    }
+    if (actions) actions.hidden = !(updateInfo?.latest && ['available','downloading','verifying','installing','restarting','error'].includes(updateState));
+    if (installBtn) installBtn.disabled = busy;
+    if (label) label.textContent = NS.update.installLabel(updateInfo);
+    if (progress && !busy) progress.hidden = updateState !== 'manual';
+  }
+
+  function paintUpdateProgress(p) {
+    if (!p || !p.state) return;
+    const progress = document.getElementById('updateProgress');
+    const fill = document.getElementById('updateFill');
+    const meter = document.getElementById('updateMeter');
+    const text = document.getElementById('updateProgressText');
+    if (p.state === 'downloading' || p.state === 'verifying' || p.state === 'installing' || p.state === 'restarting') {
+      setUpdateState(p.state, { latest: p.version || updateInfo?.latest });
+    }
+    if (progress) progress.hidden = false;
+    const percent = Math.max(0, Math.min(100, Number(p.percent) || 0));
+    if (fill) fill.style.width = `${p.state === 'downloading' ? percent : 100}%`;
+    if (meter) meter.setAttribute('aria-valuenow', String(p.state === 'downloading' ? percent : 100));
+    if (text) {
+      text.textContent = p.state === 'downloading' && p.total
+        ? `${percent}% · ${NS.update.formatBytes(p.downloaded)} of ${NS.update.formatBytes(p.total)}`
+        : (p.message || '');
+    }
+  }
+
+  async function checkForUpdates(opts = {}) {
+    if (NS.update.isBusy(updateState)) return updateInfo;
+    setUpdateState('checking');
     let info = null;
     try {
       if (window.nova?.checkUpdate) info = await window.nova.checkUpdate();
@@ -2820,20 +2904,57 @@
           current: NS.version,
           latest: String(data.tag_name || '').replace(/^v/, ''),
           url: data.html_url,
+          canSilent: false,
+          installKind: 'browser',
+          manualReason: 'This browser copy cannot install updates — open the release page to download the desktop app.',
         };
       }
     } catch (err) {
-      set(`Could not check for updates (${esc(String(err.message || err))}). You are on ${NS.version}.`);
+      setUpdateState('error', { error: `Could not check for updates (${String(err.message || err)}). You are on ${NS.version}.` });
+      return null;
+    }
+    info.latest = String(info.latest || '').replace(/^v/, '');
+    const newer = NS.update.isNewer(info.latest, NS.version) || info.updateAvailable;
+    setUpdateState(newer ? 'available' : 'up-to-date', info);
+    if (newer && opts.toast) {
+      ui.toast(`Nova <b>${esc(info.latest)}</b> is available — Settings → Updates`, 'info', 'download');
+    }
+    return info;
+  }
+
+  async function installUpdate() {
+    if (NS.update.isBusy(updateState)) return;
+    if (!window.nova?.installUpdate) {
+      // Browser/standalone: honest manual route only.
+      const url = updateInfo?.url || 'https://github.com/Makerxm800/Nova/releases';
+      window.open(url, '_blank', 'noreferrer');
       return;
     }
-    const latest = String(info.latest || '').replace(/^v/, '');
-    const newer = latest && latest !== NS.version
-      && latest.localeCompare(NS.version, undefined, { numeric: true }) > 0;
-    if (newer || info.updateAvailable) {
-      set(`<b>${esc(latest)}</b> is available (you have ${NS.version}). <a href="${esc(info.url || 'https://github.com/Makerxm800/Nova/releases')}" target="_blank" rel="noreferrer">Open the release page</a> — Nova never installs by itself.`);
-    } else {
-      set(`You are on the latest release (${NS.version}).`);
+    setUpdateState('downloading');
+    const result = await window.nova.installUpdate();
+    if (!result || result.ok === false || result.state === 'error') {
+      setUpdateState('error', { error: (result && result.error) || 'Update failed. Your current version is unchanged.' });
+      ui.toast('Update failed — your current Nova is unchanged', 'warn', 'info');
+      return;
     }
+    if (result.state === 'restarting') {
+      setUpdateState('restarting', result);
+      ui.toast(`Installing Nova <b>${esc(result.latest || '')}</b> — restarting…`, 'good', 'download');
+      return; // the shell exits Nova; the helper installs + relaunches
+    }
+    if (result.state === 'manual') {
+      setUpdateState('manual', result);
+      ui.toast('Update downloaded — finish it from the file Nova showed you', 'good', 'download');
+      return;
+    }
+    if (result.state === 'up-to-date') setUpdateState('up-to-date', result);
+  }
+
+  /* Auto-check on launch (opt-in toggle, default off): check only,
+     never install without Haidar's tap. */
+  function maybeAutoCheckUpdates() {
+    if (!store.state.settings.autoCheckUpdates) return;
+    setTimeout(() => checkForUpdates({ toast: true }), 4000);
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -2857,7 +2978,7 @@
     { id: 'bookmarks', title: 'Saved searches', sub: 'Bookmarks and search history', icon: 'bookmark', run: () => { renderBookmarks(); ui.togglePopover('bookmarksPop', document.getElementById('btnBookmarks')); } },
     { id: 'syntax', title: 'Search syntax', sub: 'ext: size: dm: path: regex: and more', icon: 'syntax', key: `${modKey}/`, run: () => ui.togglePopover('syntaxPop', document.getElementById('btnSyntax')) },
     { id: 'pause', title: 'Pause / resume indexing', sub: 'Search keeps working either way', icon: 'pause', run: () => setPaused(!state.paused) },
-    { id: 'update', title: 'Check for updates', sub: 'Real latest release from GitHub', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.openOverlay('settingsOverlay'); checkForUpdates('updateStatus'); } },
+    { id: 'update', title: 'Check for updates', sub: 'Silent update from the latest GitHub release', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.openOverlay('settingsOverlay'); checkForUpdates(); } },
     { id: 'recent', title: 'Recently opened', sub: 'Files you opened from Nova', icon: 'history', run: () => { state.scope = 'recent'; renderScopes(); renderFilterBar(); runSearch(); } },
     { id: 'clear', title: 'Clear the index', sub: 'Forget every indexed file and folder', icon: 'trash', run: () => {
       store.clearAll();

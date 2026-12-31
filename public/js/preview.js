@@ -302,9 +302,10 @@
           : (entry.root || NS.util.parentFolder(entry) || 'Local file'))}${
         m.artist ? '' : ` · ${esc((entry.ext || '').toUpperCase())}`}</small>`;
     }
-    if (opts.autoplay) {
-      const media = wrap.querySelector('[data-media]');
-      if (media && media.getAttribute('src')) media.play().catch(() => {});
+    if (opts.autoplay && player && player.play) {
+      // Same honest play path as the play button: wires the spectrum tap
+      // safely and surfaces a blocked autoplay instead of silent "playing".
+      player.play();
     }
     return player;
   }
@@ -637,7 +638,7 @@
       // clicking a player's next/prev should also move the lightbox focus
       stage.querySelectorAll('[data-act="next"]').forEach((b) => b.addEventListener('click', () => stepLightbox(1)));
       stage.querySelectorAll('[data-act="prev"]').forEach((b) => b.addEventListener('click', () => stepLightbox(-1)));
-      if (st && st.media) setTimeout(() => st.media.play().catch(() => {}), 60);
+      if (st && st.play) st.play();
     } else if (entry.content) {
       stage.innerHTML = `<div class="lb-text"><pre>${esc(String(entry.content).slice(0, MAX_TEXT))}</pre></div>`;
     } else {

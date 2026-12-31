@@ -2638,6 +2638,79 @@ body.maximized .win-btn .win-ic-restore { display: block; }
    is flicker + repaint cost, not polish. Grid/first paint keep it. */
 .result-list.virtual .row { animation: none; will-change: auto; }
 
+/* ==== player audio state (v2.0.2, delimited — muted/blocked must be obvious) ==== */
+.np-muted-badge {
+  flex: 0 0 auto; font-size: 10px; font-weight: 700; letter-spacing: .04em;
+  color: #fff; background: #dc2626; border-radius: 999px; padding: 2px 8px;
+  text-transform: uppercase; white-space: nowrap;
+}
+.np.is-muted .np-vol { opacity: .45; }
+.np.is-muted [data-act="mute"] { color: #f87171; }
+.np-blocked .np-bigplay { opacity: 1; pointer-events: auto; }
+.np-blocked .np-art-play { outline: 2px solid var(--accent); outline-offset: 2px; }
+/* ==== end player audio state ==== */
+
+/* ==== window controls + every close X (v2.0.2) ====
+   Caption buttons make sense when used: wide Windows hit areas, X flush
+   to the top-right corner, glyphs big enough to read, obvious hover
+   (X red like Windows), pressed + keyboard focus visible in both themes.
+   The glyphs themselves never spin/morph/bounce — fade/color only. */
+body.is-desktop .titlebar { padding-right: 0; }
+.win-ctrls { margin-right: 0; align-self: stretch; height: 100%; }
+.win-btn {
+  width: 48px; min-height: 38px; height: 100%;
+  color: var(--text-2); cursor: pointer; outline: none;
+  transition: background-color .1s ease, color .1s ease;
+}
+.win-btn svg { width: 13px; height: 13px; stroke-width: 1.35; flex: 0 0 auto; }
+.win-btn:hover { background: rgba(255,255,255,.12); color: #fff; }
+.win-btn:active { background: rgba(255,255,255,.20); color: #fff; }
+.win-btn.danger:hover { background: #e81123; color: #fff; }
+.win-btn.danger:active { background: #c50f1f; color: #fff; }
+.win-btn:focus-visible { box-shadow: inset 0 0 0 2px var(--accent); }
+[data-theme='light'] .win-btn { color: var(--text); }
+[data-theme='light'] .win-btn:hover { background: rgba(0,0,0,.08); color: var(--text); }
+[data-theme='light'] .win-btn:active { background: rgba(0,0,0,.14); color: var(--text); }
+[data-theme='light'] .win-btn.danger:hover { background: #e81123; color: #fff; }
+[data-theme='light'] .win-btn.danger:active { background: #c50f1f; color: #fff; }
+/* maximize/restore: exactly one glyph, driven by window state */
+.win-btn .win-ic-restore { display: none; }
+body.maximized .win-btn .win-ic-max { display: none; }
+body.maximized .win-btn .win-ic-restore { display: block; }
+
+/* Every other close X: same standard — clear glyph, real hit area,
+   obvious hover, no scale/spin garbage on the X. */
+.icon-btn { width: 34px; height: 34px; color: var(--text-2); transition: background-color .12s ease, color .12s ease; }
+.icon-btn [data-icon] { width: 17px; height: 17px; }
+.icon-btn:hover { color: var(--text); background: var(--panel-3); }
+.icon-btn:active { transform: none; background: var(--panel-2); }
+.icon-btn:focus-visible, .clear-btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.icon-btn.tiny { width: 28px; height: 28px; }
+.icon-btn.tiny [data-icon] { width: 14px; height: 14px; }
+.sheet-close, #pvClose, #lbClose { width: 36px; height: 36px; }
+.sheet-close [data-icon], #pvClose [data-icon], #lbClose [data-icon] { width: 18px; height: 18px; }
+#lbClose:hover { background: #e81123; color: #fff; }
+.clear-btn { width: 30px; height: 30px; animation: none; transition: background-color .12s ease, color .12s ease; }
+.clear-btn [data-icon] { width: 15px; height: 15px; }
+.clear-btn:hover { transform: none; color: var(--text); background: var(--panel-3); }
+.clear-btn:active { background: var(--panel-2); }
+.hh-x, .af button, .pv-tag button {
+  min-width: 22px; min-height: 22px; display: inline-grid; place-items: center;
+  border-radius: 6px; color: var(--muted);
+  transition: background-color .12s ease, color .12s ease;
+}
+.hh-x:hover, .af button:hover, .pv-tag button:hover { background: #e81123; color: #fff; transform: none; }
+/* ==== end window controls + close X ==== */
+
+/* ==== silent updates (Settings → Updates) ==== */
+.update-progress { padding: 4px 0 10px; }
+.update-progress small { display: block; margin-top: 6px; font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.update-progress .meter i { transition: width .25s var(--ease-out); }
+#updateActions { padding-bottom: 6px; }
+.ghost-btn:disabled { opacity: .55; cursor: default; transform: none; }
+.ghost-btn:disabled:hover { filter: none; }
+#updateStatus { display: block; margin-top: 3px; line-height: 1.45; }
+
 </style>
 
 <script>
@@ -3091,9 +3164,20 @@ body.maximized .win-btn .win-ic-restore { display: block; }
 
       <section class="set-group" id="updateGroup">
         <h3>Updates</h3>
-        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.1</span></b><small id="updateStatus">Check GitHub for a newer release. Nova never installs anything by itself.</small></div>
+        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.2</span></b><small id="updateStatus" role="status" aria-live="polite">Check GitHub for a newer release. Installed copies update silently and restart.</small></div>
           <button class="ghost-btn" id="btnCheckUpdate"><span data-icon="refresh"></span>Check for updates</button>
         </div>
+        <div class="update-progress" id="updateProgress" hidden>
+          <div class="meter" role="progressbar" aria-label="Update download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="updateMeter"><i id="updateFill"></i></div>
+          <small id="updateProgressText"></small>
+        </div>
+        <div class="set-actions" id="updateActions" hidden>
+          <button class="ghost-btn primary" id="btnInstallUpdate"><span data-icon="download"></span><span id="installUpdateLabel">Install update</span></button>
+          <button class="ghost-btn" id="btnUpdateRelease">Release notes</button>
+        </div>
+        <label class="set-row"><div><b>Check for updates on launch</b><small>Only checks GitHub and tells you — installing is always your tap.</small></div>
+          <span class="switch"><input type="checkbox" id="setAutoUpdate"><i></i></span>
+        </label>
       </section>
 
       <section class="set-group" id="rootsGroup">
@@ -3103,7 +3187,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       </section>
     </div>
     <footer class="sheet-foot">
-      <span>Nova Search <b id="versionTag">2.0.1</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
+      <span>Nova Search <b id="versionTag">2.0.2</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
       <button class="ghost-btn small" id="btnAbout">About &amp; credits</button>
     </footer>
   </div>
@@ -3121,7 +3205,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     </header>
     <div class="about-body">
       <div class="about-mark" id="aboutMark"></div>
-      <p>Version <b id="aboutVersion">2.0.1</b> · a local-first universal search for Windows and macOS.</p>
+      <p>Version <b id="aboutVersion">2.0.2</b> · a local-first universal search for Windows and macOS.</p>
       <ul>
         <li><b>Search</b> — instant matching with operators: ext: size: dm: path: file: folder: regex:, wildcards, NOT and OR.</li>
         <li><b>Preview</b> — images, video, audio, PDF, text, code, spreadsheets, fonts, archives and design files.</li>
@@ -3420,7 +3504,35 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     onIndexChanged(cb) { return listen('nova://index-changed', cb); },
     // Electron-era names kept harmless if older UI paths probe for them.
     onMenu() { return () => {}; },
-    onWindowState() { return () => {}; },
+    /* Real maximized state, so snap / Win+Up / double-click never leave
+       the caption glyph lying. Resize events + a slow safety poll ask
+       Rust is-maximized; cb fires only on change. */
+    onWindowState(cb) {
+      let last = null; let dead = false; let timer = 0;
+      const check = async () => {
+        try {
+          const r = await invoke('window_action', { action: 'is-maximized' });
+          const maximized = !!(r && r.maximized);
+          if (!dead && maximized !== last) { last = maximized; cb({ maximized }); }
+        } catch {}
+      };
+      const onResize = () => { clearTimeout(timer); timer = setTimeout(check, 60); };
+      window.addEventListener('resize', onResize);
+      const poll = setInterval(check, 4000);
+      check();
+      return () => { dead = true; clearInterval(poll); clearTimeout(timer); window.removeEventListener('resize', onResize); };
+    },
+
+    /* Filesystem path -> asset-protocol URL (http://asset.localhost/… on
+       Windows, asset://localhost/… elsewhere). The asset protocol sends
+       Access-Control-Allow-Origin for the window origin and honours range
+       requests, so media elements must use crossorigin="anonymous" to be
+       CORS-clean for WebAudio (see player.js) — without it they are
+       taint-silenced when routed through an analyser. */
+    assetUrl(path) {
+      if (!path || !internals.convertFileSrc) return '';
+      try { return internals.convertFileSrc(String(path)); } catch { return ''; }
+    },
 
     async readPreview(path, opts = {}) {
       try {
@@ -3428,8 +3540,8 @@ body.maximized .win-btn .win-ic-restore { display: block; }
         if (!r || typeof r !== 'object') return { ok: false };
         const out = { ok: r.ok !== false, ...r };
         // Rust returns the raw file path for media; Tauri asset protocol serves it.
-        if (out.url && internals.convertFileSrc && !/^(https?:|data:|blob:|asset:)/.test(out.url)) {
-          try { out.url = internals.convertFileSrc(out.url); } catch {}
+        if (out.url && !/^(https?:|data:|blob:|asset:)/.test(out.url)) {
+          out.url = this.assetUrl(out.url) || out.url;
         }
         return out;
       } catch (err) { return { ok: false, error: String(err) }; }
@@ -3509,9 +3621,25 @@ body.maximized .win-btn .win-ic-restore { display: block; }
           updateAvailable: !!(r.updateAvailable || r.update_available || r.available),
           url: r.url || r.releaseUrl || r.release_url || r.html_url,
           notes: r.notes || r.body || '',
+          installKind: r.installKind || null,
+          canSilent: !!r.canSilent,
+          manualReason: r.manualReason || null,
+          asset: r.asset || null,
+          error: r.error || null,
         };
       } catch (err) { return { ok: false, error: String(err) }; }
     },
+
+    /* Silent update: Rust downloads + verifies the matching asset,
+       emits nova://update-progress, installs in place via a helper and
+       relaunches (or reveals a manual download for portable/.deb). */
+    async installUpdate() {
+      try {
+        const r = await invoke('install_update');
+        return r && typeof r === 'object' ? { ok: r.ok !== false, ...r } : { ok: false, state: 'error', error: 'Empty update result' };
+      } catch (err) { return { ok: false, state: 'error', error: String(err) }; }
+    },
+    onUpdateProgress(cb) { return listen('nova://update-progress', cb); },
 
     /** Real OS file icon when the Rust side provides file_icon; else null
         and the UI falls back to Nova's per-type icons (never letter tiles). */
@@ -3554,7 +3682,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
   'use strict';
 
   const NS = (window.Nova = window.Nova || {});
-  NS.version = '2.0.1';
+  NS.version = '2.0.2';
 
   /* ----------------------------------------------------------------------
      Tiny DOM / utility helpers
@@ -4120,6 +4248,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
         layout: 'list',
         reducedMotion: false,
         rememberHistory: true,
+        autoCheckUpdates: false, // check GitHub on launch (never auto-install)
         // What Nova indexes: 'all' drives | 'folders' (scanPaths only) |
         // null = never chosen (first run asks; never auto-scan a whole PC).
         scanScope: null,
@@ -5735,6 +5864,51 @@ body.maximized .win-btn .win-ic-restore { display: block; }
 
   const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
+  /* ------------------------- audible-by-default -------------------------- */
+  // Root cause of silent previews on Windows: media is served cross-origin
+  // by the Tauri asset protocol (http://asset.localhost vs the app origin
+  // http://tauri.localhost). Routing a no-CORS media element through
+  // createMediaElementSource() makes WebAudio output SILENCE (tainted
+  // source) while the picture keeps playing. The asset protocol does send
+  // Access-Control-Allow-Origin for the window origin, so media elements
+  // must opt into CORS mode with crossorigin="anonymous" — and the analyser
+  // must never be wired to an element that is not CORS-clean.
+  const RESTORE_VOLUME = 0.8;
+  function corsAttrFor(src) {
+    if (!src) return '';
+    if (/^(blob:|data:|asset:)/i.test(src)) return ' crossorigin="anonymous"';
+    try {
+      const u = new URL(src, window.location.href);
+      if (u.origin === window.location.origin || u.hostname === 'asset.localhost') {
+        return ' crossorigin="anonymous"';
+      }
+    } catch {}
+    return '';
+  }
+  function isCorsClean(media) {
+    if (!media) return false;
+    const src = media.currentSrc || media.src || '';
+    if (!src) return false;
+    if (/^(blob:|data:)/i.test(src)) return true;
+    if (media.crossOrigin) return true; // CORS-mode fetch; asset protocol sends ACAO
+    try { return new URL(src, window.location.href).origin === window.location.origin; }
+    catch { return false; }
+  }
+  // Persisted volume/mute from older versions: a stored 0 used to load as
+  // volume 0 + not muted + a plain volume icon — silent with no explanation.
+  // It now loads as an explicit, clearly-labelled muted state.
+  function initialVolumeState(savedVolume, savedMuted) {
+    const v = parseFloat(savedVolume);
+    const volume = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 1;
+    return { volume, muted: savedMuted === '1' || volume === 0 };
+  }
+  function toggleMuteState(state, lastAudible) {
+    if (state.muted || state.volume === 0) {
+      return { volume: state.volume === 0 ? (lastAudible || RESTORE_VOLUME) : state.volume, muted: false };
+    }
+    return { volume: state.volume, muted: true };
+  }
+
   // Some embedded/headless engines implement <video> but throw in load().
   // Probe once so a preview never breaks the whole render pass.
   const CAN_LOAD = (() => {
@@ -5757,31 +5931,81 @@ body.maximized .win-btn .win-ic-restore { display: block; }
   };
 
   /* ----------------------------- spectrum -------------------------------- */
-  // One AudioContext + analyser per document; wired lazily on first play so
-  // autoplay policies never complain.
+  // One AudioContext + analyser per document. The analyser is a tap, never a
+  // gate: the element is wired source -> analyser -> destination ONLY when
+  // (a) the media is CORS-clean (otherwise WebAudio outputs silence) and
+  // (b) the context is actually running (a suspended context also outputs
+  // silence). Until both hold, the element plays direct and audible and the
+  // spectrum draws its fallback bars.
   let actx = null;
   let analyser = null;
   let sourceMap = new WeakMap();
 
-  function ensureAnalyser(media) {
+  function resumeAudio() {
+    if (actx && actx.state === 'suspended') {
+      try { const p = actx.resume(); if (p && p.catch) p.catch(() => {}); } catch {}
+    }
+  }
+
+  function wireAnalyser(media, onWired) {
+    if (!media || !isCorsClean(media)) return null;
     const AC = window.AudioContext || window.webkitAudioContext;
     if (!AC) return null;
     try {
       if (!actx) actx = new AC();
-      if (actx.state === 'suspended') actx.resume();
       if (!analyser) {
         analyser = actx.createAnalyser();
         analyser.fftSize = 512;
         analyser.smoothingTimeConstant = 0.82;
         analyser.connect(actx.destination);
       }
-      if (!sourceMap.has(media)) {
-        const src = actx.createMediaElementSource(media);
-        src.connect(analyser);
-        sourceMap.set(media, src);
-      }
-      return analyser;
+      const connect = () => {
+        if (actx.state !== 'running') return false;
+        if (!sourceMap.has(media)) {
+          const src = actx.createMediaElementSource(media);
+          src.connect(analyser);
+          sourceMap.set(media, src);
+        }
+        if (onWired) onWired(analyser);
+        return true;
+      };
+      if (connect()) return analyser;
+      // Suspended (created outside a user gesture, e.g. queue autoplay):
+      // keep direct audible playback; wire only once the context runs.
+      try {
+        const p = actx.resume && actx.resume();
+        if (p && p.then) p.then(() => connect()).catch(() => {});
+      } catch {}
+      return null;
     } catch { return null; }
+  }
+
+  /* Single play() path: resumes/wires audio for music only (video never
+     goes through WebAudio — it has no spectrum and direct output cannot be
+     taint-silenced), and a rejected play() is reported, never swallowed. */
+  function playMedia(media, opts = {}) {
+    if (!media || !media.src) {
+      if (opts.onBlocked) opts.onBlocked(new Error('no playable source'));
+      return Promise.resolve(false);
+    }
+    if (opts.kind === 'audio') wireAnalyser(media);
+    else resumeAudio();
+    let attempt;
+    try { attempt = media.play(); } catch (err) {
+      if (opts.onBlocked) opts.onBlocked(err);
+      return Promise.resolve(false);
+    }
+    if (attempt && attempt.then) {
+      return attempt.then(() => {
+        if (opts.onPlaying) opts.onPlaying();
+        return true;
+      }).catch((err) => {
+        if (opts.onBlocked) opts.onBlocked(err);
+        return false;
+      });
+    }
+    if (opts.onPlaying) opts.onPlaying();
+    return Promise.resolve(true);
   }
 
   function drawSpectrum(canvas, media, fallbackSeed) {
@@ -5796,8 +6020,10 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     const gap = 2;
     const bw = Math.max(2, (w - gap * (bars - 1)) / bars);
     const seed = fallbackSeed || 1;
-    const an = ensureAnalyser(media);
-    const data = an ? new Uint8Array(an.frequencyBinCount) : null;
+    let an = null;
+    let data = null;
+    an = wireAnalyser(media, (a) => { an = a; data = new Uint8Array(a.frequencyBinCount); });
+    if (an && !data) data = new Uint8Array(an.frequencyBinCount);
     let raf = 0;
 
     const paint = (time) => {
@@ -5809,10 +6035,10 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       ctx.fillStyle = grad;
       ctx.shadowColor = 'rgba(139,92,246,.45)';
       ctx.shadowBlur = 10;
-      if (an) an.getByteFrequencyData(data);
+      if (an && data) an.getByteFrequencyData(data);
       for (let i = 0; i < bars; i++) {
         let v;
-        if (an) {
+        if (an && data) {
           // log-ish sampling so bass doesn't own the whole bar field
           const idx = Math.min(data.length - 1, Math.floor(Math.pow(i / bars, 1.6) * (data.length * .7)));
           v = data[idx] / 255;
@@ -5846,7 +6072,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     return `<div class="np np-cinema np-video-shell" data-player="video" data-key="${key}" ${opts.compact ? 'data-compact="1"' : ''}>
       <div class="np-stage">
         <div class="np-video${opts.floating ? ' floating' : ''}">
-          ${src ? `<video data-media src="${esc(src)}" playsinline preload="metadata" ${entry.thumb ? `poster="${esc(entry.thumb)}"` : ''}></video>` : `
+          ${src ? `<video data-media src="${esc(src)}"${corsAttrFor(src)} playsinline preload="metadata" ${entry.thumb ? `poster="${esc(entry.thumb)}"` : ''}></video>` : `
             <div class="np-poster">${entry.thumb ? `<img src="${esc(entry.thumb)}" alt="">` : ''}
               <span class="np-play-badge">${icon('video', { size: 28 })}</span></div>`}
           <div class="np-cine-top">
@@ -5872,8 +6098,9 @@ body.maximized .win-btn .win-ic-restore { display: block; }
               <span class="np-time"><b data-cur>0:00</b><i>/</i><span data-dur>${fmt(m.duration || 0)}</span><button class="np-remain" data-act="remain" title="Toggle remaining time" data-remain></button></span>
               <span class="np-spacer"></span>
               <div class="np-volgroup">
-                <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute">${icon('volume', { size: 17 })}</button>
+                <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false">${icon('volume', { size: 17 })}</button>
                 <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+                <span class="np-muted-badge" data-muted-badge hidden>Muted</span>
               </div>
               <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
               <button class="np-btn" data-act="pip" title="Picture in picture" aria-label="Picture in picture">${icon('pip', { size: 17 })}</button>
@@ -5941,14 +6168,15 @@ body.maximized .win-btn .win-ic-restore { display: block; }
             <button class="np-chip" data-act="speed" title="Playback speed">1×</button>
             <button class="np-btn" data-act="shuffle" title="Shuffle queue">${icon('shuffle', { size: 15 })}</button>
             <button class="np-btn" data-act="loop" title="Repeat: off → all → one">${icon('repeat', { size: 15 })}<i class="np-loop-one" hidden>1</i></button>
-            <button class="np-btn" data-act="mute" title="Mute">${icon('volume', { size: 15 })}</button>
+            <button class="np-btn" data-act="mute" title="Mute (M)" aria-label="Mute" aria-pressed="false">${icon('volume', { size: 15 })}</button>
             <input class="np-vol" data-act="vol" type="range" min="0" max="1" step="0.01" value="1" aria-label="Volume">
+            <span class="np-muted-badge" data-muted-badge hidden>Muted</span>
           </div>
         </div>
       </div>
       ${queueHTML}
       ${m.sampleRate ? `<div class="np-foot"><span class="np-rate">${esc(m.sampleRate)}</span><span class="np-format">${esc((entry.ext || '').toUpperCase())} · ${esc(fmtBytesShort(entry.size))}</span></div>` : ''}
-      ${src ? `<audio data-media src="${esc(src)}" preload="metadata"></audio>`
+      ${src ? `<audio data-media src="${esc(src)}"${corsAttrFor(src)} preload="metadata"></audio>`
         : `<audio data-media preload="none"></audio><div class="np-hint">${icon('info', { size: 12 })} Audio bytes are not loaded yet — open the preview again or index the folder to play it here.</div>`}
     </div>`;
   }
@@ -6048,14 +6276,52 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     const track = root.querySelector('.np-track');
     const playBtns = root.querySelectorAll('[data-act="toggle"]');
 
-    // Restore the listener's volume across previews and sessions.
-    try {
-      const savedVol = parseFloat(localStorage.getItem('nova-volume'));
-      if (media && Number.isFinite(savedVol)) {
-        media.volume = Math.min(1, Math.max(0, savedVol));
-        root.querySelectorAll('[data-act="vol"]').forEach((v) => { v.value = media.volume; });
-      }
-    } catch {}
+    // Restore volume/mute across previews and sessions, with the state
+    // always visible: icon, slider, aria and a "Muted" badge agree.
+    let lastAudible = RESTORE_VOLUME;
+    const syncVolume = () => {
+      if (!media) return;
+      const silent = media.muted || media.volume === 0;
+      root.classList.toggle('is-muted', silent);
+      root.querySelectorAll('[data-act="vol"]').forEach((v) => {
+        v.value = media.volume;
+        v.setAttribute('aria-valuetext', silent ? 'Muted' : `${Math.round(media.volume * 100)}%`);
+      });
+      root.querySelectorAll('[data-act="mute"]').forEach((b) => {
+        b.classList.toggle('on', silent);
+        b.innerHTML = icon(silent ? 'volumeOff' : 'volume', { size: kind === 'video' ? 17 : 15 });
+        b.title = silent ? 'Muted — click to unmute (M)' : 'Mute (M)';
+        b.setAttribute('aria-label', silent ? 'Unmute' : 'Mute');
+        b.setAttribute('aria-pressed', String(silent));
+      });
+      root.querySelectorAll('[data-muted-badge]').forEach((b) => { b.hidden = !silent; });
+      if (media.volume > 0) lastAudible = media.volume;
+    };
+    const persistVolume = () => {
+      try {
+        localStorage.setItem('nova-volume', String(media.volume));
+        localStorage.setItem('nova-muted', media.muted ? '1' : '0');
+      } catch {}
+    };
+    const toggleMute = () => {
+      if (!media) return;
+      const next = toggleMuteState({ volume: media.volume, muted: media.muted }, lastAudible);
+      media.volume = next.volume;
+      media.muted = next.muted;
+      persistVolume();
+      syncVolume();
+    };
+    s.syncVolume = syncVolume;
+    s.toggleMute = toggleMute;
+    if (media) {
+      try {
+        const st = initialVolumeState(
+          localStorage.getItem('nova-volume'), localStorage.getItem('nova-muted'));
+        media.volume = st.volume;
+        media.muted = st.muted;
+      } catch {}
+      syncVolume();
+    }
     const loadingEl = root.querySelector('[data-loading]');
     const setLoading = (on) => { if (loadingEl) loadingEl.hidden = !on; };
     const flash = (name) => {
@@ -6089,6 +6355,8 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     const syncPlay = () => {
       const playing = media && !media.paused && !media.ended;
       root.classList.toggle('playing', !!playing);
+      root.dataset.state = playing ? 'playing' : 'paused';
+      if (playing) root.classList.remove('np-blocked');
       playBtns.forEach((b) => { b.innerHTML = playing ? icon('pause', { size: b.classList.contains('np-play') ? 15 : 18 }) : icon('play', { size: b.classList.contains('np-play') ? 15 : 18 }); });
       const big = root.querySelector('.np-bigplay');
       if (big) big.classList.toggle('gone', !!playing);
@@ -6103,6 +6371,25 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       stopSpectrum = drawSpectrum(canvas, media, NS.util.hashString(s.entry ? s.entry.name : 'nova'));
       s.cleanup = () => { if (stopSpectrum) { stopSpectrum(); stopSpectrum = null; } };
     };
+
+    /* Every play intent goes through here so a blocked/rejected play()
+       lands in an honest paused state with the big play button showing. */
+    const requestPlay = (opts = {}) => playMedia(media, {
+      kind,
+      onPlaying: () => { root.classList.remove('np-blocked'); syncPlay(); },
+      onBlocked: () => {
+        root.classList.add('np-blocked');
+        syncPlay();
+        if (!opts.quiet) NS.ui.toast('Playback was blocked — press play to hear it', 'warn', 'info');
+      },
+    });
+    s.play = requestPlay;
+    // A real user gesture is the moment a suspended context can start and
+    // the spectrum tap can wire without ever silencing the music.
+    root.addEventListener('pointerdown', () => {
+      if (kind === 'audio' && media && !media.paused) wireAnalyser(media);
+      else resumeAudio();
+    });
 
     let raf = 0;
     const tick = () => { paintProgress(); raf = requestAnimationFrame(tick); };
@@ -6132,10 +6419,11 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       media.addEventListener('playing', () => setLoading(false));
       media.addEventListener('canplay', () => setLoading(false));
       media.addEventListener('play', () => { pauseOthers(s); syncPlay(); setLoading(false); });
+      media.addEventListener('volumechange', syncVolume);
       media.addEventListener('pause', syncPlay);
       media.addEventListener('ended', () => {
         syncPlay();
-        if (s._repeat === 'one') { media.currentTime = 0; media.play().catch(() => {}); return; }
+        if (s._repeat === 'one') { media.currentTime = 0; requestPlay({ quiet: true }); return; }
         if (s.opts && s.opts.onEnded) { s.opts.onEnded(s); return; }
         if (kind === 'audio' && s._repeat === 'all' && s.opts && s.opts.onNext) s.opts.onNext();
         else if (kind === 'audio' && s.opts && s.opts.onNext && s._autoNext !== false) s.opts.onNext();
@@ -6220,8 +6508,16 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       }
       if (media.paused) {
         if (media.readyState === 0) safeLoad(media);
-        ensureAnalyser(media);
-        media.play().catch(() => NS.ui.toast('Playback blocked — press play again', 'warn', 'info'));
+        // Pressing play means "let me hear it": a persisted volume of 0
+        // (the old silent state) is restored to audible. An intentional
+        // mute at a real volume is kept — and the Muted badge shows it.
+        if (media.volume === 0) {
+          media.volume = lastAudible || RESTORE_VOLUME;
+          media.muted = false;
+          persistVolume();
+          syncVolume();
+        }
+        requestPlay();
       } else safePause(media);
     }
 
@@ -6233,10 +6529,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
         if (act.closest('.np-track') && act.tagName !== 'BUTTON') return;
         toggle();
       } else if (name === 'mute') {
-        if (!media) return;
-        media.muted = !media.muted;
-        act.classList.toggle('on', media.muted);
-        act.innerHTML = icon(media.muted ? 'volumeOff' : 'volume', { size: 15 });
+        toggleMute();
       } else if (name === 'speed') {
         if (!media) return;
         const i = SPEEDS.findIndex((v) => Math.abs(v - media.playbackRate) < 0.01);
@@ -6320,8 +6613,8 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       if (ev.target.dataset.act === 'vol' && media) {
         media.volume = Number(ev.target.value);
         media.muted = media.volume === 0;
-        try { localStorage.setItem('nova-volume', String(media.volume)); } catch {}
-        root.querySelectorAll('[data-act="vol"]').forEach((v) => { if (v !== ev.target) v.value = media.volume; });
+        persistVolume();
+        syncVolume();
       }
     });
 
@@ -6334,15 +6627,10 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       else if (ev.key === 'l' || ev.key === 'L') { if (media) { media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 10); flash('fwd10'); } }
       else if (ev.key === 'ArrowRight') { if (media) media.currentTime = Math.min(media.duration || Infinity, media.currentTime + 5); }
       else if (ev.key === 'ArrowLeft') { if (media) media.currentTime = Math.max(0, media.currentTime - 5); }
-      else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (media) { media.volume = Math.min(1, media.volume + 0.1); media.muted = false; } }
-      else if (ev.key === 'ArrowDown') { ev.preventDefault(); if (media) media.volume = Math.max(0, media.volume - 0.1); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); if (media) { media.volume = Math.min(1, media.volume + 0.1); media.muted = false; persistVolume(); syncVolume(); } }
+      else if (ev.key === 'ArrowDown') { ev.preventDefault(); if (media) { media.volume = Math.max(0, media.volume - 0.1); media.muted = media.volume === 0; persistVolume(); syncVolume(); } }
       else if (ev.key === 'f' || ev.key === 'F') { ev.preventDefault(); if (kind === 'video') toggleFullscreen(root); }
-      else if (ev.key === 'm' || ev.key === 'M') {
-        if (!media) return;
-        media.muted = !media.muted;
-        const b = root.querySelector('[data-act="mute"]');
-        if (b) { b.classList.toggle('on', media.muted); b.innerHTML = icon(media.muted ? 'volumeOff' : 'volume', { size: 17 }); }
-      }
+      else if (ev.key === 'm' || ev.key === 'M') { toggleMute(); }
     }, true);
   }
 
@@ -6377,7 +6665,22 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     });
   }
 
-  NS.player = { videoMarkup, audioMarkup, mount, unmount, unmountAll, fmt, SPEEDS };
+  /* Play the mounted player inside a container (preview autoplay, queue
+     advance, lightbox) through the same honest play path as the button. */
+  function playIn(container, opts = {}) {
+    let found = null;
+    players.forEach((s) => {
+      if (container && (s.root === container || container.contains(s.root))) found = s;
+    });
+    if (found && found.play) return found.play(opts);
+    const media = container && container.querySelector('[data-media]');
+    return playMedia(media, { kind: container && container.querySelector('[data-player="audio"]') ? 'audio' : 'video' });
+  }
+
+  NS.player = {
+    videoMarkup, audioMarkup, mount, unmount, unmountAll, fmt, SPEEDS, playIn,
+    _audio: { corsAttrFor, isCorsClean, initialVolumeState, toggleMuteState, wireAnalyser, playMedia, RESTORE_VOLUME },
+  };
 })();
 
 /* ==== bootstrap.js ==== */
@@ -6956,9 +7259,10 @@ body.maximized .win-btn .win-ic-restore { display: block; }
           : (entry.root || NS.util.parentFolder(entry) || 'Local file'))}${
         m.artist ? '' : ` · ${esc((entry.ext || '').toUpperCase())}`}</small>`;
     }
-    if (opts.autoplay) {
-      const media = wrap.querySelector('[data-media]');
-      if (media && media.getAttribute('src')) media.play().catch(() => {});
+    if (opts.autoplay && player && player.play) {
+      // Same honest play path as the play button: wires the spectrum tap
+      // safely and surfaces a blocked autoplay instead of silent "playing".
+      player.play();
     }
     return player;
   }
@@ -7291,7 +7595,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       // clicking a player's next/prev should also move the lightbox focus
       stage.querySelectorAll('[data-act="next"]').forEach((b) => b.addEventListener('click', () => stepLightbox(1)));
       stage.querySelectorAll('[data-act="prev"]').forEach((b) => b.addEventListener('click', () => stepLightbox(-1)));
-      if (st && st.media) setTimeout(() => st.media.play().catch(() => {}), 60);
+      if (st && st.play) st.play();
     } else if (entry.content) {
       stage.innerHTML = `<div class="lb-text"><pre>${esc(String(entry.content).slice(0, MAX_TEXT))}</pre></div>`;
     } else {
@@ -7450,6 +7754,100 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     highlightCode, mdToHtml, parseCSV, stopAudio,
     state: lightboxState,
   };
+})();
+
+/* ==== update.js ==== */
+/* =========================================================================
+   NOVA SEARCH — update.js
+   Silent-update logic shared by the Settings UI: version comparison,
+   the update state machine, and honest labels per install type.
+   The desktop shell (Rust) does the real check/download/verify/install;
+   this file never pretends a browser copy can silently install.
+   ========================================================================= */
+(function () {
+  'use strict';
+  const NS = window.Nova = window.Nova || {};
+
+  function parseVersion(v) {
+    const clean = String(v || '').trim().replace(/^v/i, '');
+    const [core, pre] = clean.split('-', 2);
+    return {
+      nums: core.split('.').map((p) => parseInt(p, 10) || 0),
+      pre: pre || '',
+    };
+  }
+
+  /* -1 / 0 / 1. A release beats its own pre-release (2.0.0 > 2.0.0-beta). */
+  function compareVersions(a, b) {
+    const pa = parseVersion(a);
+    const pb = parseVersion(b);
+    const len = Math.max(pa.nums.length, pb.nums.length);
+    for (let i = 0; i < len; i++) {
+      const d = (pa.nums[i] || 0) - (pb.nums[i] || 0);
+      if (d) return d > 0 ? 1 : -1;
+    }
+    if (!pa.pre && pb.pre) return 1;
+    if (pa.pre && !pb.pre) return -1;
+    return pa.pre === pb.pre ? 0 : (pa.pre > pb.pre ? 1 : -1);
+  }
+
+  const isNewer = (latest, current) => compareVersions(latest, current) > 0;
+
+  /* idle → checking → up-to-date | available | error
+     available → downloading → verifying → installing → restarting
+                                       ↘ manual (portable/.deb/DMG)
+     any active state → error → checking (retry) */
+  const TRANSITIONS = {
+    idle: ['checking'],
+    checking: ['up-to-date', 'available', 'error', 'downloading'],
+    'up-to-date': ['checking'],
+    available: ['checking', 'downloading', 'error'],
+    downloading: ['verifying', 'error'],
+    verifying: ['installing', 'manual', 'error'],
+    installing: ['restarting', 'error'],
+    restarting: [],
+    manual: ['checking'],
+    error: ['checking', 'downloading'],
+  };
+  const canTransition = (from, to) => (TRANSITIONS[from] || []).includes(to);
+  const isBusy = (state) => ['checking', 'downloading', 'verifying', 'installing', 'restarting'].includes(state);
+
+  function formatBytes(n) {
+    const bytes = Number(n) || 0;
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(0)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  /* Button label for the install action, by what will really happen. */
+  function installLabel(info) {
+    if (!info || !info.latest) return 'Install update';
+    if (info.canSilent) return `Update to ${info.latest} and restart`;
+    if (info.installKind === 'windows-portable') return `Download portable ${info.latest}`;
+    if (info.installKind === 'linux-deb') return `Download .deb ${info.latest}`;
+    if (info.installKind === 'macos-manual') return `Download DMG ${info.latest}`;
+    return `Download ${info.latest}`;
+  }
+
+  function statusText(state, info, current) {
+    const latest = info && info.latest;
+    switch (state) {
+      case 'checking': return 'Checking GitHub…';
+      case 'up-to-date': return `You are on the latest release (${current}).`;
+      case 'available': return info && info.canSilent
+        ? `Nova ${latest} is available (you have ${current}). It installs silently and restarts Nova — settings and your index stay.`
+        : `Nova ${latest} is available (you have ${current}). ${(info && info.manualReason) || ''}`.trim();
+      case 'downloading': return `Downloading Nova ${latest || ''}…`;
+      case 'verifying': return 'Verifying the download…';
+      case 'installing': return `Installing Nova ${latest || ''} silently…`;
+      case 'restarting': return 'Restarting into the new version…';
+      case 'manual': return (info && info.message) || 'Downloaded — finish the update from the file Nova just showed you.';
+      case 'error': return (info && info.error) || 'Update failed. Your current version is unchanged.';
+      default: return 'Check GitHub for a newer release. Installed copies update silently and restart.';
+    }
+  }
+
+  NS.update = { parseVersion, compareVersions, isNewer, canTransition, isBusy, formatBytes, installLabel, statusText, TRANSITIONS };
 })();
 
 /* ==== ui.js ==== */
@@ -7676,17 +8074,37 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     // CSS hides .win-ctrls unless body.is-desktop (browser keeps its own).
     document.body.classList.toggle('is-desktop', desktop);
     const ctrls = $$('.win-ctrls .win-btn');
+    // Maximize button tells the truth: glyph, tooltip and aria-label all
+    // swap between Maximise and Restore with the real window state.
+    const syncMaxBtn = () => {
+      const maxBtn = ctrls.find((b) => b.dataset.win === 'max');
+      if (!maxBtn) return;
+      const label = document.body.classList.contains('maximized') ? 'Restore' : 'Maximise';
+      maxBtn.title = label;
+      maxBtn.setAttribute('aria-label', label);
+    };
+    const runWin = (action) => {
+      if (desktop) {
+        if (action === 'max') { document.body.classList.toggle('maximized'); syncMaxBtn(); }
+        window.nova.window(action);
+      } else if (action === 'close') toast('Closing is handled by the host window', 'info');
+    };
     ctrls.forEach((btn) => {
       // Instant: fire on pointerdown, no debounce/transition in the way.
+      let lastPointer = 0;
       btn.addEventListener('pointerdown', (ev) => {
         if (ev.button !== 0) return;
-        const action = btn.dataset.win;
-        if (desktop) {
-          if (action === 'max') document.body.classList.toggle('maximized');
-          window.nova.window(action);
-        } else if (action === 'close') toast('Closing is handled by the host window', 'info');
+        lastPointer = Date.now();
+        runWin(btn.dataset.win);
+      });
+      // Keyboard Enter/Space fires click without pointerdown — honour it,
+      // but never double-fire after a real pointer press.
+      btn.addEventListener('click', () => {
+        if (Date.now() - lastPointer < 700) return;
+        runWin(btn.dataset.win);
       });
     });
+    syncMaxBtn();
     // Double-click the titlebar toggles maximize (frameless shell: the
     // drag region alone does not guarantee this on every platform).
     const titlebar = document.getElementById('titlebar');
@@ -7694,6 +8112,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       titlebar.addEventListener('dblclick', (ev) => {
         if (ev.target.closest('button')) return;
         document.body.classList.toggle('maximized');
+        syncMaxBtn();
         window.nova.window('max');
       });
     }
@@ -7710,6 +8129,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       });
       window.nova.onWindowState?.(({ maximized }) => {
         document.body.classList.toggle('maximized', maximized);
+        syncMaxBtn();
       });
     }
     const privacy = $('#tbPrivacy');
@@ -7810,6 +8230,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     bindSwitch('#setHistory', 'rememberHistory');
     bindSwitch('#setIncludeHidden', 'showHidden');
     bindSwitch('#setIncludeSystem', 'includeSystem');
+    bindSwitch('#setAutoUpdate', 'autoCheckUpdates');
 
     $$('#setTextSize .seg-btn').forEach((btn) => {
       btn.classList.toggle('active', btn.dataset.textsizeVal === (s.textSize || 'normal'));
@@ -7882,7 +8303,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     $$('#setTheme .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.themeVal === s.theme));
     $$('#setAccent button').forEach((b) => b.classList.toggle('active', b.dataset.accent === s.accent));
     $$('#setDensity .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.densityVal === s.density));
-    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory', '#setIncludeHidden': 'showHidden', '#setIncludeSystem': 'includeSystem' };
+    const map = { '#setMotion': 'reducedMotion', '#setHidden': 'showHidden', '#setHistory': 'rememberHistory', '#setIncludeHidden': 'showHidden', '#setIncludeSystem': 'includeSystem', '#setAutoUpdate': 'autoCheckUpdates' };
     $$('#setTextSize .seg-btn').forEach((b) => b.classList.toggle('active', b.dataset.textsizeVal === (s.textSize || 'normal')));
     for (const [sel, key] of Object.entries(map)) {
       const input = $(sel);
@@ -8087,6 +8508,13 @@ body.maximized .win-btn .win-ic-restore { display: block; }
      so treat both slash styles as safe. */
   function urlFor(p) {
     if (!p) return '';
+    // Desktop: the Tauri asset protocol streams the file (range requests +
+    // CORS headers). The old nova-preview:// scheme was an Electron leftover
+    // that no shell registers, so it could never load in the Tauri app.
+    if (window.nova && window.nova.assetUrl) {
+      const asset = window.nova.assetUrl(p);
+      if (asset) return asset;
+    }
     const clean = String(p).replace(/^file:{2,4}[/\\]+/i, '').replace(/\\/g, '/');
     return `nova-preview://local/?path=${encodeURIComponent(clean)}`;
   }
@@ -8131,6 +8559,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     // Real machine, real index: persistent index first (desktop load_index /
     // browser IndexedDB), first-open all-drives scan only when truly empty.
     setTimeout(() => NS.bootstrap?.autoStart?.(), 250);
+    maybeAutoCheckUpdates();
     bindScopeWheel();
     setTimeout(syncScopeFade, 300);
     document.fonts?.ready?.then(syncScopeFade).catch(() => {});
@@ -9519,7 +9948,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
           if (result.text != null) { entry.content = result.text; return; }
           if (result.dataUrl || result.data_url) { entry.url = result.dataUrl || result.data_url; return; }
           if (result.base64) { entry.url = `data:${result.mime || NS.format.mimeFor(entry.name)};base64,${result.base64}`; return; }
-          if (result.url) { entry.url = /^https?:|^data:|^blob:/.test(result.url) ? result.url : urlFor(result.url); return; }
+          if (result.url) { entry.url = /^(https?:|data:|blob:|asset:)/.test(result.url) ? result.url : urlFor(result.url); return; }
           if (Array.isArray(result.entries)) { entry.meta = { ...entry.meta, archiveEntries: result.entries }; return; }
           if (result.meta) entry.meta = { ...entry.meta, ...result.meta };
         }
@@ -10745,16 +11174,92 @@ body.maximized .win-btn .win-ic-restore { display: block; }
       await NS.bootstrap.pushIndexOptions();
       ui.toast('Index options saved — they apply to the next scan', 'good', 'check');
     });
-    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => checkForUpdates('updateStatus'));
-    document.getElementById('btnAboutUpdate')?.addEventListener('click', () => checkForUpdates('aboutUpdateStatus'));
+    document.getElementById('btnCheckUpdate')?.addEventListener('click', () => checkForUpdates());
+    document.getElementById('btnInstallUpdate')?.addEventListener('click', () => installUpdate());
+    document.getElementById('btnUpdateRelease')?.addEventListener('click', () => {
+      const url = updateInfo?.url || 'https://github.com/Makerxm800/Nova/releases';
+      if (window.nova?.openPath) window.nova.openPath(url);
+      else window.open(url, '_blank', 'noreferrer');
+    });
+    document.getElementById('btnAboutUpdate')?.addEventListener('click', () => {
+      ui.closeOverlay('aboutOverlay');
+      ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope();
+      ui.openOverlay('settingsOverlay');
+      checkForUpdates();
+    });
+    // Live download/install progress from the Rust updater.
+    window.nova?.onUpdateProgress?.((p) => paintUpdateProgress(p));
   }
 
-  /* Honest update check: report the real latest, open the release page,
-     never fake-install. Desktop via bridge, browser via GitHub API. */
-  async function checkForUpdates(statusId) {
-    const status = document.getElementById(statusId);
-    const set = (html) => { if (status) status.innerHTML = html; };
-    set('Checking GitHub…');
+  /* Silent updates: the desktop shell checks the real latest GitHub
+     release, downloads + verifies the matching asset with progress,
+     installs silently in place and relaunches. Portable/.deb copies get
+     an honest manual download instead — never a silent conversion, and
+     a failure leaves the working version untouched. The browser copy
+     can only check and open the release page, and says so. */
+  let updateState = 'idle';
+  let updateInfo = null;
+
+  function setUpdateState(next, info) {
+    if (next !== updateState && !NS.update.canTransition(updateState, next)
+        && !(next === 'checking' && !NS.update.isBusy(updateState))) {
+      // Progress events can arrive out of order around a retry; the UI
+      // follows the newest real state instead of freezing.
+      if (NS.update.isBusy(updateState) && next === 'checking') return;
+    }
+    updateState = next;
+    if (info) updateInfo = { ...(updateInfo || {}), ...info };
+    paintUpdate();
+  }
+
+  function paintUpdate() {
+    const status = document.getElementById('updateStatus');
+    const current = document.getElementById('updateCurrent');
+    const actions = document.getElementById('updateActions');
+    const checkBtn = document.getElementById('btnCheckUpdate');
+    const installBtn = document.getElementById('btnInstallUpdate');
+    const label = document.getElementById('installUpdateLabel');
+    const progress = document.getElementById('updateProgress');
+    if (current) current.textContent = NS.version;
+    if (status) status.textContent = NS.update.statusText(updateState, updateInfo, NS.version);
+    const busy = NS.update.isBusy(updateState);
+    if (checkBtn) {
+      checkBtn.disabled = busy;
+      checkBtn.innerHTML = updateState === 'error'
+        ? '<span data-icon="refresh"></span>Try again'
+        : '<span data-icon="refresh"></span>Check for updates';
+      // Re-hydrate the icon span the same way boot does.
+      checkBtn.querySelectorAll('[data-icon]').forEach((n) => { n.innerHTML = icon(n.dataset.icon, { size: 15 }); });
+    }
+    if (actions) actions.hidden = !(updateInfo?.latest && ['available','downloading','verifying','installing','restarting','error'].includes(updateState));
+    if (installBtn) installBtn.disabled = busy;
+    if (label) label.textContent = NS.update.installLabel(updateInfo);
+    if (progress && !busy) progress.hidden = updateState !== 'manual';
+  }
+
+  function paintUpdateProgress(p) {
+    if (!p || !p.state) return;
+    const progress = document.getElementById('updateProgress');
+    const fill = document.getElementById('updateFill');
+    const meter = document.getElementById('updateMeter');
+    const text = document.getElementById('updateProgressText');
+    if (p.state === 'downloading' || p.state === 'verifying' || p.state === 'installing' || p.state === 'restarting') {
+      setUpdateState(p.state, { latest: p.version || updateInfo?.latest });
+    }
+    if (progress) progress.hidden = false;
+    const percent = Math.max(0, Math.min(100, Number(p.percent) || 0));
+    if (fill) fill.style.width = `${p.state === 'downloading' ? percent : 100}%`;
+    if (meter) meter.setAttribute('aria-valuenow', String(p.state === 'downloading' ? percent : 100));
+    if (text) {
+      text.textContent = p.state === 'downloading' && p.total
+        ? `${percent}% · ${NS.update.formatBytes(p.downloaded)} of ${NS.update.formatBytes(p.total)}`
+        : (p.message || '');
+    }
+  }
+
+  async function checkForUpdates(opts = {}) {
+    if (NS.update.isBusy(updateState)) return updateInfo;
+    setUpdateState('checking');
     let info = null;
     try {
       if (window.nova?.checkUpdate) info = await window.nova.checkUpdate();
@@ -10769,20 +11274,57 @@ body.maximized .win-btn .win-ic-restore { display: block; }
           current: NS.version,
           latest: String(data.tag_name || '').replace(/^v/, ''),
           url: data.html_url,
+          canSilent: false,
+          installKind: 'browser',
+          manualReason: 'This browser copy cannot install updates — open the release page to download the desktop app.',
         };
       }
     } catch (err) {
-      set(`Could not check for updates (${esc(String(err.message || err))}). You are on ${NS.version}.`);
+      setUpdateState('error', { error: `Could not check for updates (${String(err.message || err)}). You are on ${NS.version}.` });
+      return null;
+    }
+    info.latest = String(info.latest || '').replace(/^v/, '');
+    const newer = NS.update.isNewer(info.latest, NS.version) || info.updateAvailable;
+    setUpdateState(newer ? 'available' : 'up-to-date', info);
+    if (newer && opts.toast) {
+      ui.toast(`Nova <b>${esc(info.latest)}</b> is available — Settings → Updates`, 'info', 'download');
+    }
+    return info;
+  }
+
+  async function installUpdate() {
+    if (NS.update.isBusy(updateState)) return;
+    if (!window.nova?.installUpdate) {
+      // Browser/standalone: honest manual route only.
+      const url = updateInfo?.url || 'https://github.com/Makerxm800/Nova/releases';
+      window.open(url, '_blank', 'noreferrer');
       return;
     }
-    const latest = String(info.latest || '').replace(/^v/, '');
-    const newer = latest && latest !== NS.version
-      && latest.localeCompare(NS.version, undefined, { numeric: true }) > 0;
-    if (newer || info.updateAvailable) {
-      set(`<b>${esc(latest)}</b> is available (you have ${NS.version}). <a href="${esc(info.url || 'https://github.com/Makerxm800/Nova/releases')}" target="_blank" rel="noreferrer">Open the release page</a> — Nova never installs by itself.`);
-    } else {
-      set(`You are on the latest release (${NS.version}).`);
+    setUpdateState('downloading');
+    const result = await window.nova.installUpdate();
+    if (!result || result.ok === false || result.state === 'error') {
+      setUpdateState('error', { error: (result && result.error) || 'Update failed. Your current version is unchanged.' });
+      ui.toast('Update failed — your current Nova is unchanged', 'warn', 'info');
+      return;
     }
+    if (result.state === 'restarting') {
+      setUpdateState('restarting', result);
+      ui.toast(`Installing Nova <b>${esc(result.latest || '')}</b> — restarting…`, 'good', 'download');
+      return; // the shell exits Nova; the helper installs + relaunches
+    }
+    if (result.state === 'manual') {
+      setUpdateState('manual', result);
+      ui.toast('Update downloaded — finish it from the file Nova showed you', 'good', 'download');
+      return;
+    }
+    if (result.state === 'up-to-date') setUpdateState('up-to-date', result);
+  }
+
+  /* Auto-check on launch (opt-in toggle, default off): check only,
+     never install without Haidar's tap. */
+  function maybeAutoCheckUpdates() {
+    if (!store.state.settings.autoCheckUpdates) return;
+    setTimeout(() => checkForUpdates({ toast: true }), 4000);
   }
 
   /* ═══════════════════════════════════════════════════════════════════════
@@ -10806,7 +11348,7 @@ body.maximized .win-btn .win-ic-restore { display: block; }
     { id: 'bookmarks', title: 'Saved searches', sub: 'Bookmarks and search history', icon: 'bookmark', run: () => { renderBookmarks(); ui.togglePopover('bookmarksPop', document.getElementById('btnBookmarks')); } },
     { id: 'syntax', title: 'Search syntax', sub: 'ext: size: dm: path: regex: and more', icon: 'syntax', key: `${modKey}/`, run: () => ui.togglePopover('syntaxPop', document.getElementById('btnSyntax')) },
     { id: 'pause', title: 'Pause / resume indexing', sub: 'Search keeps working either way', icon: 'pause', run: () => setPaused(!state.paused) },
-    { id: 'update', title: 'Check for updates', sub: 'Real latest release from GitHub', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.openOverlay('settingsOverlay'); checkForUpdates('updateStatus'); } },
+    { id: 'update', title: 'Check for updates', sub: 'Silent update from the latest GitHub release', icon: 'refresh', run: () => { ui.resetSettingsForm(); syncIndexOptionFields(); renderScanScope(); ui.openOverlay('settingsOverlay'); checkForUpdates(); } },
     { id: 'recent', title: 'Recently opened', sub: 'Files you opened from Nova', icon: 'history', run: () => { state.scope = 'recent'; renderScopes(); renderFilterBar(); runSearch(); } },
     { id: 'clear', title: 'Clear the index', sub: 'Forget every indexed file and folder', icon: 'trash', run: () => {
       store.clearAll();
