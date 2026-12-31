@@ -1,38 +1,54 @@
-Nova Search 2.0.1 is a small update focused on one thing: no more lag.
+Nova Search 2.0.2 fixes video and music previews you can actually hear,
+window buttons that make sense when you use them, and adds silent
+in-app updates like the other apps.
 
-## Scan all, or choose your folders
+## Sound in previews
 
-You now choose what Nova scans, with a clear toggle in Settings:
+- Video previews now play with sound. Before, the picture played but
+  the audio was silently swallowed on Windows.
+- Music previews are audible again, with a volume control and mute
+  that really work — and a clear **Muted** badge so silent playback
+  never looks like a bug.
+- If playback is ever blocked, Nova shows a clear play button instead
+  of pretending to play silently.
 
-- **Scan all drives** — Nova indexes every drive, gently in the background.
-- **Choose folders** — Nova scans only the paths you pick. Add or remove
-  folders any time; switching stops the all-drive scan immediately and
-  keeps what is already indexed for the folders you keep.
+## Window buttons remade
 
-First launch asks which you want instead of silently scanning the whole
-PC. Updating from 2.0.0 keeps your existing index.
+- Minimize, maximize and close are clean and clearly visible, with
+  proper Windows-size hit areas and the close button flush in the
+  top-right corner.
+- Close hovers red like Windows; minimize/maximize have clear hover
+  and pressed states in dark and light themes.
+- The maximize button becomes a restore button when the window is
+  maximized — including after snapping — and says so in its tooltip.
+- Every close X in the app (settings, preview, dialogs) got the same
+  treatment: bigger, clearer, no spinning or bouncing animations.
 
-## Lag fixes
+## Silent updates
 
-- Indexing is paced and low-priority so it stops fighting your PC for
-  disk and CPU, and Pause/Resume actually stops the walk.
-- Search-as-you-type is debounced with stale results cancelled, and
-  large indexes no longer re-sort and re-count everything per keystroke.
-- Scan batches, watcher updates and status refreshes are coalesced
-  instead of re-rendering the whole UI many times a second.
-- The saved index is written on completion and debounced changes, not
-  rewritten constantly while scanning.
+- Settings → Updates → **Check for updates**: Nova asks GitHub for the
+  latest release, downloads the right build for your platform and
+  architecture, verifies its size and SHA-256 digest, installs it
+  silently in the same folder and restarts into the new version.
+  No wizard, and your settings and index stay exactly as they were.
+- Download progress is shown while it works; if anything fails, your
+  current Nova is left untouched and the error says why.
+- Portable copies download the portable ZIP to unzip over the old copy,
+  and .deb installs download the new .deb — Nova never silently turns
+  one kind of install into another, and never asks for admin rights.
+- Optional **Check for updates on launch** toggle (off by default):
+  it only checks and tells you; installing is always your tap.
 
 ## Downloads
 
-- Windows x64: `Nova-Search-2.0.1-windows-x64-setup.exe`,
-  `Nova-Search-2.0.1-windows-x64-portable.zip`
-- Windows x86: `Nova-Search-2.0.1-windows-x86-setup.exe`,
-  `Nova-Search-2.0.1-windows-x86-portable.zip`
-- macOS: `Nova-Search-2.0.1-macos-arm64.dmg` (Apple silicon),
-  `Nova-Search-2.0.1-macos-x64.dmg` (Intel)
-- Linux x64: `Nova-Search-2.0.1-linux-x64.AppImage`,
-  `Nova-Search-2.0.1-linux-x64.deb`
+- Windows x64: `Nova-Search-2.0.2-windows-x64-setup.exe`,
+  `Nova-Search-2.0.2-windows-x64-portable.zip`
+- Windows x86: `Nova-Search-2.0.2-windows-x86-setup.exe`,
+  `Nova-Search-2.0.2-windows-x86-portable.zip`
+- macOS: `Nova-Search-2.0.2-macos-arm64.dmg` (Apple silicon),
+  `Nova-Search-2.0.2-macos-x64.dmg` (Intel)
+- Linux x64: `Nova-Search-2.0.2-linux-x64.AppImage`,
+  `Nova-Search-2.0.2-linux-x64.deb`
 
 ## Honest gaps
 
@@ -42,3 +58,6 @@ PC. Updating from 2.0.0 keeps your existing index.
 - Builds are unsigned and macOS builds are unnotarized, so Windows
   SmartScreen (More info → Run anyway) and macOS Gatekeeper
   (right-click → Open) may warn on first launch.
+- Silent update is proven by logic and local tests; the first real
+  silent install is the update from 2.0.2 to the next release on your
+  machine.
