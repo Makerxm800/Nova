@@ -1,6 +1,6 @@
 [package]
 name = "nova-search"
-version = "2.0.1"
+version = "2.0.2"
 description = "Nova Search — fast, private, on-device file search"
 authors = ["Makerxm800"]
 license = "MIT"
@@ -28,6 +28,8 @@ trash = "5"
 ureq = { version = "3", default-features = false, features = ["json", "rustls-no-provider", "rustls-webpki-roots"] }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 arboard = "3"
+# Verify silent-update downloads against GitHub release digests.
+sha2 = "0.11"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
