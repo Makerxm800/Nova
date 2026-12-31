@@ -422,9 +422,20 @@
 
       <section class="set-group" id="updateGroup">
         <h3>Updates</h3>
-        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.1</span></b><small id="updateStatus">Check GitHub for a newer release. Nova never installs anything by itself.</small></div>
+        <div class="set-row"><div><b>Nova Search <span id="updateCurrent">2.0.2</span></b><small id="updateStatus" role="status" aria-live="polite">Check GitHub for a newer release. Installed copies update silently and restart.</small></div>
           <button class="ghost-btn" id="btnCheckUpdate"><span data-icon="refresh"></span>Check for updates</button>
         </div>
+        <div class="update-progress" id="updateProgress" hidden>
+          <div class="meter" role="progressbar" aria-label="Update download progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="updateMeter"><i id="updateFill"></i></div>
+          <small id="updateProgressText"></small>
+        </div>
+        <div class="set-actions" id="updateActions" hidden>
+          <button class="ghost-btn primary" id="btnInstallUpdate"><span data-icon="download"></span><span id="installUpdateLabel">Install update</span></button>
+          <button class="ghost-btn" id="btnUpdateRelease">Release notes</button>
+        </div>
+        <label class="set-row"><div><b>Check for updates on launch</b><small>Only checks GitHub and tells you — installing is always your tap.</small></div>
+          <span class="switch"><input type="checkbox" id="setAutoUpdate"><i></i></span>
+        </label>
       </section>
 
       <section class="set-group" id="rootsGroup">
@@ -434,7 +445,7 @@
       </section>
     </div>
     <footer class="sheet-foot">
-      <span>Nova Search <b id="versionTag">2.0.1</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
+      <span>Nova Search <b id="versionTag">2.0.2</b> <span class="saved-ind" id="savedInd" hidden>Saved</span></span>
       <button class="ghost-btn small" id="btnAbout">About &amp; credits</button>
     </footer>
   </div>
@@ -452,7 +463,7 @@
     </header>
     <div class="about-body">
       <div class="about-mark" id="aboutMark"></div>
-      <p>Version <b id="aboutVersion">2.0.1</b> · a local-first universal search for Windows and macOS.</p>
+      <p>Version <b id="aboutVersion">2.0.2</b> · a local-first universal search for Windows and macOS.</p>
       <ul>
         <li><b>Search</b> — instant matching with operators: ext: size: dm: path: file: folder: regex:, wildcards, NOT and OR.</li>
         <li><b>Preview</b> — images, video, audio, PDF, text, code, spreadsheets, fonts, archives and design files.</li>
@@ -559,6 +570,7 @@
 <script src="js/player.js"></script>
 <script src="js/bootstrap.js"></script>
 <script src="js/preview.js"></script>
+<script src="js/update.js"></script>
 <script src="js/ui.js"></script>
 <script src="js/app.js"></script>
 </body>
