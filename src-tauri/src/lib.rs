@@ -24,6 +24,7 @@
 mod model;
 mod platform_ops;
 mod scan;
+mod update;
 mod watch;
 
 use model::*;
@@ -956,10 +957,11 @@ fn window_action(window: tauri::WebviewWindow, action: String) -> serde_json::Va
     }
 }
 
-/// {ok, current, latest, url, updateAvailable, error?}
+/// {ok, current, latest, url, updateAvailable, installKind, canSilent,
+///  manualReason, asset{name,size,digest}, error?}
 #[tauri::command]
 async fn check_update() -> Result<serde_json::Value, String> {
-    Ok(tauri::async_runtime::spawn_blocking(platform_ops::check_update)
+    Ok(tauri::async_runtime::spawn_blocking(update::check_update)
         .await
         .unwrap_or_else(|e| {
             serde_json::json!({
@@ -967,6 +969,46 @@ async fn check_update() -> Result<serde_json::Value, String> {
                 "updateAvailable": false, "error": e.to_string(),
             })
         }))
+}
+
+/// Silent update: download + verify the matching release asset with
+/// `nova://update-progress` events, then either hand off to the helper
+/// (state "restarting" — Nova exits so the helper can install in place
+/// and relaunch) or reveal a manual download (portable/.deb). A failure
+/// leaves the working version untouched.
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    shared: SharedState<'_>,
+) -> Result<serde_json::Value, String> {
+    let app_emit = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        update::install_update(move |payload| {
+            let _ = app_emit.emit("nova://update-progress", payload);
+        })
+    })
+    .await
+    .unwrap_or_else(|e| {
+        serde_json::json!({ "ok": false, "state": "error", "error": e.to_string() })
+    });
+    if result.get("state").and_then(|v| v.as_str()) == Some("restarting") {
+        // Persist index/options, give the UI a beat to show "restarting",
+        // then exit so the helper can replace Nova and relaunch it.
+        shared.cancel_scan();
+        flush_cache_now(&shared);
+        let app_exit = app.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(900));
+            app_exit.exit(0);
+        });
+    }
+    Ok(result)
+}
+
+/// Helper-process entry (see update.rs); true = this process was the
+/// silent-update helper and must not start the UI.
+pub fn run_update_helper_if_requested() -> bool {
+    update::run_helper_if_requested()
 }
 
 /* ------------------------------------------------------------------ */
@@ -1128,7 +1170,8 @@ pub fn run() {
             properties,
             file_icon,
             window_action,
-            check_update
+            check_update,
+            install_update
         ])
         .run(tauri::generate_context!())
         .expect("error while running Nova Search");

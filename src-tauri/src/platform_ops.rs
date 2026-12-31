@@ -1,4 +1,4 @@
-//! File actions, previews and the honest update check.
+//! File actions and previews. Silent updates live in update.rs.
 //!
 //! Every subprocess is silent on Windows (CREATE_NO_WINDOW) and Nova never
 //! requests elevation for anything.
@@ -8,7 +8,6 @@ use serde::Serialize;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::Duration;
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -233,6 +232,9 @@ pub fn mime_for(ext: &str) -> &'static str {
         "mov" => "video/quicktime",
         "mkv" => "video/x-matroska",
         "avi" => "video/x-msvideo",
+        "wmv" => "video/x-ms-wmv",
+        "mpg" | "mpeg" => "video/mpeg",
+        "ogv" => "video/ogg",
         "mp3" => "audio/mpeg",
         "wav" => "audio/wav",
         "ogg" | "oga" => "audio/ogg",
@@ -240,6 +242,8 @@ pub fn mime_for(ext: &str) -> &'static str {
         "m4a" => "audio/mp4",
         "aac" => "audio/aac",
         "opus" => "audio/opus",
+        "aif" | "aiff" => "audio/aiff",
+        "wma" => "audio/x-ms-wma",
         "pdf" => "application/pdf",
         _ => "application/octet-stream",
     }
@@ -324,70 +328,6 @@ pub fn read_preview(target: &str, opts: &serde_json::Value) -> serde_json::Value
         });
     }
     serde_json::json!({ "ok": false, "reason": "unsupported", "mime": mime, "size": size })
-}
-
-/* ------------------------------------------------------------------ */
-/* Update check (honest, manual)                                       */
-/* ------------------------------------------------------------------ */
-
-/// Ask GitHub for the latest Makerxm800/Nova release. Any failure (offline,
-/// no releases yet, rate limit) is reported honestly with ok:false; Nova
-/// never pretends an update check succeeded.
-pub fn check_update() -> serde_json::Value {
-    let current = APP_VERSION;
-    // Install the ring crypto provider for ureq's rustls (no-op if set).
-    let _ = rustls::crypto::ring::default_provider().install_default();
-    let config = ureq::Agent::config_builder()
-        .timeout_global(Some(Duration::from_secs(10)))
-        .build();
-    let agent: ureq::Agent = config.into();
-    let response = agent
-        .get("https://api.github.com/repos/Makerxm800/Nova/releases/latest")
-        .header("User-Agent", format!("Nova-Search/{current}"))
-        .header("Accept", "application/vnd.github+json")
-        .call();
-    let mut response = match response {
-        Ok(r) => r,
-        Err(e) => {
-            return serde_json::json!({
-                "ok": false, "current": current, "latest": null, "url": null,
-                "updateAvailable": false, "error": e.to_string(),
-            });
-        }
-    };
-    let body: serde_json::Value = match response.body_mut().read_json() {
-        Ok(v) => v,
-        Err(e) => {
-            return serde_json::json!({
-                "ok": false, "current": current, "latest": null, "url": null,
-                "updateAvailable": false, "error": e.to_string(),
-            });
-        }
-    };
-    let tag = body
-        .get("tag_name")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    let url = body
-        .get("html_url")
-        .and_then(|v| v.as_str())
-        .unwrap_or("https://github.com/Makerxm800/Nova/releases")
-        .to_string();
-    if tag.is_empty() {
-        return serde_json::json!({
-            "ok": false, "current": current, "latest": null, "url": url,
-            "updateAvailable": false, "error": "GitHub returned no release tag",
-        });
-    }
-    let latest = tag.trim_start_matches(['v', 'V']).to_string();
-    serde_json::json!({
-        "ok": true,
-        "current": current,
-        "latest": latest,
-        "url": url,
-        "updateAvailable": version_is_newer(&latest, current),
-    })
 }
 
 #[cfg(test)]
